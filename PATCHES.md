@@ -1,7 +1,7 @@
 # Controlled Runtime client
 
 Base rust-rdkafka 0.39.0: `598ac4ba1f714852bdf4e5685fe10cf5a66e947c`.
-Native librdkafka fork: `8eb2370511047cae79b8bb075cd095cfda76c2c5` (2.12.1).
+Native librdkafka fork: `76c6aef9701213e7ebf62baa8c65063d16044367` (2.12.1). Its runtime connect callback runs without the broker lock (Boundless #1046).
 
 `SuppliedTransport` provides bounded private TCP byte bridges and logical broker connect callbacks. It performs no Kafka parsing. Its resolver never resolves an external target; the embedding Runtime owns DNS, proxies, TLS, frozen credentials, target authorization and cancellation. Stable native broker-instance IDs distinguish a new broker from reconnection. Native codecs, compression, routing, producer/consumer groups, transactions and administration are unchanged except the documented native bounds.
 

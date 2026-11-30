@@ -374,10 +374,18 @@ Upstream uses a group event queue for both records and callbacks, with
 application-side forwarding for partition polling. Forwarding installed after
 assignment cannot capture records already queued to the group. With the
 opt-in native queue, `BaseConsumer::poll_records` only polls the queue selected
-by the native assignment start. The queue stays private and its reference
+when a partition's native assignment is accepted. This includes partition
+Metadata notices before Fetch start. The queue stays private and its reference
 drops before the client. Regular `poll` continues to serve group callbacks.
 This retains the default behavior for callers that do not opt in.
 
 Linux x86-64 pool run `rt-eb42e8e898254bc6ada1bb3b85cdfd2c` compiled and linked
 against the new native gitlink. The queue ownership test and both existing
 pending-commit ownership tests passed with nextest 0.9.151.
+
+The #1071 review follow-up advances the native gitlink so an accepted
+assignment owns its route even when committed-offset lookup refuses and
+its fetcher never starts. No Rust binding change is needed. The queue and
+pending-commit ownership tests all passed on macOS arm64 against this
+gitlink with nextest 0.9.151 in pool run
+`rt-b5dcb2214f214afab16800f72eabe085`.

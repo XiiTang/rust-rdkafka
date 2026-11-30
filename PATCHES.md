@@ -413,3 +413,7 @@ nextest on macOS arm64 against `8cf50e24` (pool run
 The native gitlink moves to `bfa59d3f`, which keeps Metadata cache hints under
 `metadata.cache.interest` and advances the full-reply generation only under
 that property (see the librdkafka fork's `PATCHES.md`). No Rust change.
+
+The native gitlink moves to `b7dc5023`, which builds every Metadata cache
+entry with no full-reply generation (see the librdkafka fork's
+`PATCHES.md`). No Rust change.

@@ -98,6 +98,8 @@ pub struct BaseConsumer<C = DefaultConsumerContext>
 where
     C: ConsumerContext,
 {
+    // The queue reference belongs to the client and is dropped first.
+    records: Option<NativeQueue>,
     client: Client<C>,
     queue: NativeQueue,
     group_id: Option<String>,
@@ -281,7 +283,13 @@ where
             client.main_queue()
         };
 
+        let records = unsafe {
+            NativeQueue::from_ptr(rdsys::rd_kafka_queue_get_consumer_records(
+                client.native_ptr(),
+            ))
+        };
         Ok(BaseConsumer {
+            records,
             client,
             queue,
             group_id,
@@ -304,6 +312,23 @@ where
     /// The returned message lives in the memory of the consumer and cannot outlive it.
     pub fn poll<T: Into<Timeout>>(&self, timeout: T) -> Option<KafkaResult<BorrowedMessage<'_>>> {
         self.poll_queue(self.get_queue(), timeout).into()
+    }
+
+    /// Polls the separate record queue without waiting.
+    ///
+    /// Set `enable.consumer.record.queue` before creating the consumer. Keep
+    /// calling [Self::poll] to serve group membership and callbacks.
+    pub fn poll_records(&self) -> Option<KafkaResult<BorrowedMessage<'_>>> {
+        self.poll_queue(self.records.as_ref()?, Duration::ZERO)
+            .into()
+    }
+
+    /// Number of operations waiting on the separate record queue.
+    #[cfg(feature = "native-test-adapter")]
+    pub fn record_queue_len_for_tests(&self) -> Option<usize> {
+        self.records
+            .as_ref()
+            .map(|queue| unsafe { rdsys::rd_kafka_queue_length(queue.ptr()) })
     }
 
     pub(crate) fn poll_queue<T: Into<Timeout>>(
@@ -1156,5 +1181,35 @@ mod pending_commit_tests {
             error.rdkafka_error_code(),
             Some(RDKafkaErrorCode::UnknownGroup)
         );
+    }
+}
+
+#[cfg(test)]
+mod record_queue_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn consumer_owns_record_queue_until_native_disposal() {
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("group.id", "record-queue-owner")
+            .set("enable.consumer.record.queue", "true")
+            .create()
+            .unwrap();
+        let records = consumer.records.as_ref().unwrap().destruction_probe();
+        let native = consumer.client.native_client().destruction_probe();
+        assert!(consumer.poll_records().is_none());
+        assert!(!records.load(Ordering::Acquire));
+        assert!(!native.load(Ordering::Acquire));
+        drop(consumer);
+        assert!(records.load(Ordering::Acquire));
+        assert!(native.load(Ordering::Acquire));
+
+        let default: BaseConsumer = ClientConfig::new()
+            .set("group.id", "default-queue-owner")
+            .create()
+            .unwrap();
+        assert!(default.records.is_none());
+        assert!(default.poll_records().is_none());
     }
 }

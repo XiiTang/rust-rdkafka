@@ -1365,6 +1365,9 @@ extern "C" {
     pub fn rd_kafka_queue_get_consumer(rk: *mut rd_kafka_t) -> *mut rd_kafka_queue_t;
 }
 extern "C" {
+    pub fn rd_kafka_queue_get_consumer_records(rk: *mut rd_kafka_t) -> *mut rd_kafka_queue_t;
+}
+extern "C" {
     pub fn rd_kafka_queue_get_partition(
         rk: *mut rd_kafka_t,
         topic: *const c_char,

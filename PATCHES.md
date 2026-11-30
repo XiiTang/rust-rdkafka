@@ -367,3 +367,17 @@ gitlink or generated binding changes are needed.
 The native gitlink moves to `3f8ff9561d766af96693496f6241b419f607a8b8`, which
 builds Snappy into Windows CMake builds as every other build does (see the
 librdkafka fork's PATCHES.md; Boundless #595). No Rust source changes.
+
+## Boundless #1071: polling the native consumer record queue
+
+Upstream uses a group event queue for both records and callbacks, with
+application-side forwarding for partition polling. Forwarding installed after
+assignment cannot capture records already queued to the group. With the
+opt-in native queue, `BaseConsumer::poll_records` only polls the queue selected
+by the native assignment start. The queue stays private and its reference
+drops before the client. Regular `poll` continues to serve group callbacks.
+This retains the default behavior for callers that do not opt in.
+
+Linux x86-64 pool run `rt-eb42e8e898254bc6ada1bb3b85cdfd2c` compiled and linked
+against the new native gitlink. The queue ownership test and both existing
+pending-commit ownership tests passed with nextest 0.9.151.

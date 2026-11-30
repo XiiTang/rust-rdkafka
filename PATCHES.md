@@ -403,3 +403,9 @@ conditions (`PartitionConditions`). Upstream `position()` calls
 creates none and sends no request. The native gitlink adds the two opt-in
 properties `consumer.partition.conditions` and `metadata.cache.interest`; see
 the librdkafka fork's `PATCHES.md`.
+
+The queue, pending-commit ownership and transport tests (14) passed with
+nextest on macOS arm64 against `8cf50e24` (pool run
+`rt-e094d74ea71644039246e4876ccef5fe`) and on Windows x86-64 against
+`590d14b0`, whose only change is the native gitlink (pool run
+`rt-bfb45a1d369f45168548185677dd80a2`).

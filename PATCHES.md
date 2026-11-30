@@ -409,3 +409,7 @@ nextest on macOS arm64 against `8cf50e24` (pool run
 `rt-e094d74ea71644039246e4876ccef5fe`) and on Windows x86-64 against
 `590d14b0`, whose only change is the native gitlink (pool run
 `rt-bfb45a1d369f45168548185677dd80a2`).
+
+The native gitlink moves to `bfa59d3f`, which keeps Metadata cache hints under
+`metadata.cache.interest` and advances the full-reply generation only under
+that property (see the librdkafka fork's `PATCHES.md`). No Rust change.

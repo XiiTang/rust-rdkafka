@@ -21,7 +21,9 @@ pub mod stream_consumer;
 
 // Re-exports.
 #[doc(inline)]
-pub use self::base_consumer::{BaseConsumer, CommitOutcome, PartitionOutcome, PendingCommit};
+pub use self::base_consumer::{
+    BaseConsumer, CommitOutcome, PartitionConditions, PartitionOutcome, PendingCommit,
+};
 #[doc(inline)]
 pub use self::stream_consumer::{MessageStream, StreamConsumer};
 

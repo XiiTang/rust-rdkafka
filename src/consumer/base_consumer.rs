@@ -39,6 +39,18 @@ pub struct PartitionOutcome {
 /// Per-partition and overall commit status. `PendingCommit` returns only actual native completion.
 pub type CommitOutcome = PartitionOutcome;
 
+/// The current conditions of one partition, read together with its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartitionConditions {
+    /// The partition's Metadata condition as the client last accepted it: the
+    /// reason of a missing or invalid topic, a topic authorization error,
+    /// an unknown topic or an unknown partition.
+    pub metadata: Option<RDKafkaErrorCode>,
+    /// The last error of an unresolved start-offset lookup the consumer is
+    /// still retrying. Maintained only with `consumer.partition.conditions`.
+    pub start: Option<RDKafkaErrorCode>,
+}
+
 /// One admitted commit's private reply queue and its consumer.
 ///
 /// An empty poll is not completion. Dropping this owner releases observation,
@@ -312,6 +324,43 @@ where
     /// The returned message lives in the memory of the consumer and cannot outlive it.
     pub fn poll<T: Into<Timeout>>(&self, timeout: T) -> Option<KafkaResult<BorrowedMessage<'_>>> {
         self.poll_queue(self.get_queue(), timeout).into()
+    }
+
+    /// Returns the current position of each assigned partition together with
+    /// its current conditions.
+    ///
+    /// The assignment is read once and each row is read from the existing
+    /// partition handle; nothing is created. A partition whose handle is gone
+    /// has offset `Offset::Invalid`, `UnknownPartition` as its error and no
+    /// conditions. Nothing is sent and nothing waits.
+    pub fn position_with_conditions(
+        &self,
+    ) -> KafkaResult<(TopicPartitionList, Vec<PartitionConditions>)> {
+        let tpl = self.assignment()?;
+        let count = tpl.count();
+        let mut metadata = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; count];
+        let mut start = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; count];
+        let error = unsafe {
+            rdsys::rd_kafka_position_conditions(
+                self.client.native_ptr(),
+                tpl.ptr(),
+                metadata.as_mut_ptr(),
+                start.as_mut_ptr(),
+            )
+        };
+        if error.is_error() {
+            return Err(KafkaError::MetadataFetch(error.into()));
+        }
+        let condition = |code: RDKafkaRespErr| code.is_error().then_some(code.into());
+        let conditions = metadata
+            .into_iter()
+            .zip(start)
+            .map(|(metadata, start)| PartitionConditions {
+                metadata: condition(metadata),
+                start: condition(start),
+            })
+            .collect();
+        Ok((tpl, conditions))
     }
 
     /// Polls the separate record queue without waiting.

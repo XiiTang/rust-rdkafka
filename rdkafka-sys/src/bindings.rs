@@ -1613,6 +1613,14 @@ extern "C" {
     ) -> rd_kafka_resp_err_t;
 }
 extern "C" {
+    pub fn rd_kafka_position_conditions(
+        rk: *mut rd_kafka_t,
+        partitions: *mut rd_kafka_topic_partition_list_t,
+        metadata_errs: *mut rd_kafka_resp_err_t,
+        start_errs: *mut rd_kafka_resp_err_t,
+    ) -> rd_kafka_resp_err_t;
+}
+extern "C" {
     pub fn rd_kafka_consumer_group_metadata(
         rk: *mut rd_kafka_t,
     ) -> *mut rd_kafka_consumer_group_metadata_t;

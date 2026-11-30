@@ -86,14 +86,15 @@ large-error closure diagnostics in tests/test_low_producers.rs. The port
 changes neither file; no diagnostic names transport.rs and no lint is
 suppressed. The native librdkafka gitlink remains 0bc88f8e.
 
-## W17d: delivery-event keeps and unread opaque reclamation
+## W17d: unread opaque reclamation
 
 Upstream consumes each opaque in its delivery callback while the native event
-still owns the record's copied payload/key/headers. `BorrowedMessage::keep_with_event`
-shares an existing Rust owner with that exact event; native event destruction
-precedes keep release, including callback unwinding. Consumer/admin event ownership
-uses the same backing without changing their behavior. There is no admission,
-extra data copy, callback signature or public event handle.
+still owns the record's copied payload/key/headers. Report events keep the shared
+`Arc<NativeEvent>` ownership upstream also has. The former
+`BorrowedMessage::keep_with_event` and `NativeEvent` keep list are removed: their
+only caller was a Boundless record charge that Boundless no longer holds past
+the native send (Boundless Kafka memory batch). The opaque returns at the
+callback, as upstream.
 
 Upstream BaseProducer Drop purges, flushes for 500 ms and warns on timeout; native
 unread event destruction never calls IntoOpaque::from_ptr. The outstanding
@@ -107,8 +108,8 @@ retained event Arcs for success/error and callback unwind, forced unread reports
 refused send and conversion multiplicity. The `native-test-adapter` feature exposes
 only a fixture hook after callbacks while the actual report event remains live;
 release users do not enable it. The cfg(test) probes mark completion after the
-actual C client/queue/event destructors; unread keeps assert both native owners
-are gone before reclamation. Native sends exercise duplicate and null encodings,
+actual C client/queue/event destructors; unread reclamation asserts both native
+owners are gone before it runs. Native sends exercise duplicate and null encodings,
 not a separate fake conversion owner. A refused native topic factory now returns
 its typed last error through the existing KafkaResult instead of unwrapping NULL.
 
@@ -377,7 +378,9 @@ opt-in native queue, `BaseConsumer::poll_records` only polls the queue selected
 when a partition's native assignment is accepted. This includes partition
 Metadata notices before Fetch start. The queue stays private and its reference
 drops before the client. Regular `poll` continues to serve group callbacks.
-This retains the default behavior for callers that do not opt in.
+This retains the default behavior for callers that do not opt in. Under the
+native `consumer.partition.conditions` property, partition Metadata notices
+and retried start-lookup errors no longer reach this queue.
 
 Linux x86-64 pool run `rt-eb42e8e898254bc6ada1bb3b85cdfd2c` compiled and linked
 against the new native gitlink. The queue ownership test and both existing
@@ -389,3 +392,14 @@ its fetcher never starts. No Rust binding change is needed. The queue and
 pending-commit ownership tests all passed on macOS arm64 against this
 gitlink with nextest 0.9.151 in pool run
 `rt-b5dcb2214f214afab16800f72eabe085`.
+
+## Boundless Kafka memory: partition conditions
+
+`BaseConsumer::position_with_conditions()` reads `rd_kafka_assignment` once and
+then only the native fork's non-creating `rd_kafka_position_conditions`, which
+returns each partition's application position and its Metadata and start
+conditions (`PartitionConditions`). Upstream `position()` calls
+`rd_kafka_position`, which can create a desired partition handle; this reader
+creates none and sends no request. The native gitlink adds the two opt-in
+properties `consumer.partition.conditions` and `metadata.cache.interest`; see
+the librdkafka fork's `PATCHES.md`.

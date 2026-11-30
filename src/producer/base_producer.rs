@@ -906,13 +906,12 @@ where
 mod ownership_tests {
     use super::*;
     use crate::{client::ClientContext, mocking::MockCluster};
-    use std::sync::{atomic::AtomicUsize, OnceLock};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     struct Kept {
         native_destroyed: Vec<Arc<AtomicBool>>,
         drops: Arc<AtomicUsize>,
-        event_destroyed: OnceLock<Arc<AtomicBool>>,
     }
     impl Drop for Kept {
         fn drop(&mut self) {
@@ -920,12 +919,6 @@ mod ownership_tests {
                 assert!(
                     probe.load(Ordering::SeqCst),
                     "client and queue destruction must precede unread reclaim"
-                );
-            }
-            if let Some(destroyed) = self.event_destroyed.get() {
-                assert!(
-                    destroyed.load(Ordering::SeqCst),
-                    "native event must be destroyed before its keep"
                 );
             }
             self.drops.fetch_add(1, Ordering::SeqCst);
@@ -945,11 +938,9 @@ mod ownership_tests {
                 Ok(message) | Err((_, message)) => message,
             };
             let event = message.event_for_tests();
-            opaque
-                .event_destroyed
-                .set(event.destruction_probe())
-                .unwrap();
-            message.keep_with_event(opaque);
+            // The opaque is the callback's to drop; the event holds no Rust
+            // owner for it.
+            drop(opaque);
             self.count.fetch_add(1, Ordering::SeqCst);
             if self.unwind {
                 panic!("delivery callback unwind");
@@ -986,7 +977,6 @@ mod ownership_tests {
                     Arc::new(Kept {
                         native_destroyed: vec![],
                         drops: drops.clone(),
-                        event_destroyed: OnceLock::new(),
                     }),
                 )
                 .payload(payload),
@@ -1001,7 +991,7 @@ mod ownership_tests {
         }
     }
     #[test]
-    fn event_keeps_outlive_success_error_callbacks_and_actual_native_destruction() {
+    fn delivery_opaques_return_at_the_callback_and_events_still_destroy() {
         let cluster = MockCluster::new(1).unwrap();
         cluster.create_topic("keeps", 1, 1).unwrap();
         let bootstrap = cluster.bootstrap_servers();
@@ -1022,20 +1012,30 @@ mod ownership_tests {
             poll_until(&p, 3);
             assert_eq!(
                 drops.load(Ordering::SeqCst),
-                0,
-                "callback return must not refund data"
+                3,
+                "each opaque is reclaimed at its callback"
             );
-            if !success {
+            let probes: Vec<_> = {
                 let events = reports.events.lock().unwrap();
-                assert!(
-                    events
-                        .windows(2)
-                        .any(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
-                    "hold an actual multi-record event"
-                );
-            }
+                if !success {
+                    assert!(
+                        events
+                            .windows(2)
+                            .any(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
+                        "hold an actual multi-record event"
+                    );
+                }
+                events.iter().map(|event| event.destruction_probe()).collect()
+            };
+            assert!(
+                probes.iter().all(|probe| !probe.load(Ordering::SeqCst)),
+                "held events stay native"
+            );
             reports.events.lock().unwrap().clear();
-            assert_eq!(drops.load(Ordering::SeqCst), 3);
+            assert!(
+                probes.iter().all(|probe| probe.load(Ordering::SeqCst)),
+                "released events are destroyed"
+            );
             assert!(!send(&p, &drops, "keeps", &[0; 2000]));
             assert_eq!(
                 drops.load(Ordering::SeqCst),
@@ -1047,7 +1047,7 @@ mod ownership_tests {
         }
     }
     #[test]
-    fn callback_unwind_keeps_native_destruction_before_refund() {
+    fn callback_unwind_reclaims_its_opaque() {
         let drops = Arc::new(AtomicUsize::new(0));
         let reports = Reports {
             unwind: true,
@@ -1075,7 +1075,6 @@ mod ownership_tests {
             let keep = Arc::new(Kept {
                 native_destroyed: probes.clone(),
                 drops: drops.clone(),
-                event_destroyed: OnceLock::new(),
             });
             assert!(p
                 .send(BaseRecord::<(), _, _>::with_opaque_to("unread", keep).payload(b"v"))

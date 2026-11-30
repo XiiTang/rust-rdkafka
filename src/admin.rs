@@ -477,13 +477,11 @@ fn start_poll_thread(queue: Arc<NativeQueue>, should_stop: Arc<AtomicBool>) -> J
         .expect("Failed to start polling thread")
 }
 
-// The native event frees its messages before the Rust keeps protecting them.
 // All report-loop and BorrowedMessage Arcs share this same owner.
 pub(crate) struct NativeEvent {
     native: Option<NativePtr<RDKafkaEvent>>,
     #[cfg(test)]
     destroyed: Arc<AtomicBool>,
-    keeps: std::sync::Mutex<Vec<Arc<dyn Send + Sync + 'static>>>,
 }
 impl NativeEvent {
     pub(crate) unsafe fn from_ptr(ptr: *mut RDKafkaEvent) -> Option<Self> {
@@ -491,7 +489,6 @@ impl NativeEvent {
             native: Some(native),
             #[cfg(test)]
             destroyed: Arc::new(AtomicBool::new(false)),
-            keeps: std::sync::Mutex::new(Vec::new()),
         })
     }
     pub(crate) fn ptr(&self) -> *mut RDKafkaEvent {
@@ -501,17 +498,10 @@ impl NativeEvent {
     pub(crate) fn destruction_probe(&self) -> Arc<AtomicBool> {
         self.destroyed.clone()
     }
-    pub(crate) fn keep(&self, keep: Arc<dyn Send + Sync + 'static>) {
-        self.keeps
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(keep);
-    }
 }
 
 impl Drop for NativeEvent {
     fn drop(&mut self) {
-        // Destroy native messages before Rust keeps, outside the keep lock.
         drop(self.native.take());
         #[cfg(test)]
         self.destroyed.store(true, Ordering::SeqCst);

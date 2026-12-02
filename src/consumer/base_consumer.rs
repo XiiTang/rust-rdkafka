@@ -265,7 +265,7 @@ where
                 timeout.into().as_millis(),
             ))
         };
-        let error = result.is_error().then(|| KafkaError::Seek(result.name()));
+        let error = result.is_error().then_some(KafkaError::SeekPartitions(result));
         SeekOutcome { partitions, error }
     }
 

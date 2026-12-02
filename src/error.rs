@@ -336,6 +336,8 @@ pub enum KafkaError {
     Rebalance(RDKafkaErrorCode),
     /// Seeking a partition failed.
     Seek(String),
+    /// The observed overall failure from seeking a partition list.
+    SeekPartitions(RDKafkaError),
     /// Setting partition offset failed.
     SetPartitionOffset(RDKafkaErrorCode),
     /// Offset store failed.
@@ -402,6 +404,7 @@ impl fmt::Debug for KafkaError {
             }
             KafkaError::Rebalance(err) => write!(f, "KafkaError (Rebalance error: {})", err),
             KafkaError::Seek(err) => write!(f, "KafkaError (Seek error: {})", err),
+            KafkaError::SeekPartitions(err) => write!(f, "KafkaError (Seek error: {})", err),
             KafkaError::SetPartitionOffset(err) => {
                 write!(f, "KafkaError (Set partition offset error: {})", err)
             }
@@ -451,6 +454,7 @@ impl fmt::Display for KafkaError {
             KafkaError::PauseResume(err) => write!(f, "Pause/resume error: {}", err),
             KafkaError::Rebalance(err) => write!(f, "Rebalance error: {}", err),
             KafkaError::Seek(err) => write!(f, "Seek error: {}", err),
+            KafkaError::SeekPartitions(err) => write!(f, "Seek error: {}", err),
             KafkaError::SetPartitionOffset(err) => write!(f, "Set partition offset error: {}", err),
             KafkaError::StoreOffset(err) => write!(f, "Store offset error: {}", err),
             KafkaError::Subscription(err) => write!(f, "Subscription error: {}", err),
@@ -488,6 +492,7 @@ impl Error for KafkaError {
             KafkaError::PauseResume(_) => None,
             KafkaError::Rebalance(err) => Some(err),
             KafkaError::Seek(_) => None,
+            KafkaError::SeekPartitions(err) => Some(err),
             KafkaError::SetPartitionOffset(err) => Some(err),
             KafkaError::StoreOffset(err) => Some(err),
             KafkaError::Subscription(_) => None,
@@ -533,6 +538,7 @@ impl KafkaError {
             KafkaError::PauseResume(_) => None,
             KafkaError::Rebalance(err) => Some(*err),
             KafkaError::Seek(_) => None,
+            KafkaError::SeekPartitions(err) => Some(err.code()),
             KafkaError::SetPartitionOffset(err) => Some(*err),
             KafkaError::StoreOffset(err) => Some(*err),
             KafkaError::Subscription(_) => None,

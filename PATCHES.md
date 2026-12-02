@@ -434,3 +434,13 @@ when the group dispatcher returns a fatal status after local preflight.
 `BaseConsumer::unsubscribe_checked` exposes that status without changing
 the legacy trait. Boundless's unsubscribe fatal-race test checks the
 original typed Failure and selected Connection end.
+
+## Typed overall partition Seek error
+
+Upstream stringifies the native Seek error. The Boundless outcome-bearing
+entry already retains independently completed partition rows. Keep its
+overall native error alive through Rust projection so a partial timeout or
+an instance-termination result exposes the original name, code and detail.
+The ordinary upstream Seek shapes retain their existing behavior.
+Boundless's native partial-Seek fixture observes the actual C timeout and
+the Program's per-partition result and overall code.

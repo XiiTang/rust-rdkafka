@@ -417,3 +417,11 @@ that property (see the librdkafka fork's `PATCHES.md`). No Rust change.
 The native gitlink moves to `b7dc5023`, which builds every Metadata cache
 entry with no full-reply generation (see the librdkafka fork's
 `PATCHES.md`). No Rust change.
+
+## Preserve an explicitly supplied producer timestamp
+
+The upstream producer presents `None` and `Some(0)` to librdkafka as zero.
+Boundless Produce distinguishes an omitted timestamp from an explicit Unix
+epoch time. Use the fork's opt-in exact timestamp tag for `Some` and keep the
+legacy native default for `None`. The Boundless Kafka epoch-zero test checks
+the corresponding wire records and delivery reports.

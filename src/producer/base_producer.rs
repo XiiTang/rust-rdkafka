@@ -563,7 +563,11 @@ where
                 key_len,
                 RD_KAFKA_VTYPE_OPAQUE,
                 opaque_ptr,
-                RD_KAFKA_VTYPE_TIMESTAMP,
+                if record.timestamp.is_some() {
+                    RD_KAFKA_VTYPE_TIMESTAMP_EXACT
+                } else {
+                    RD_KAFKA_VTYPE_TIMESTAMP
+                },
                 record.timestamp.unwrap_or(0),
                 RD_KAFKA_VTYPE_HEADERS,
                 record

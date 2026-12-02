@@ -613,6 +613,7 @@ pub enum rd_kafka_vtype_t {
     RD_KAFKA_VTYPE_TIMESTAMP = 8,
     RD_KAFKA_VTYPE_HEADER = 9,
     RD_KAFKA_VTYPE_HEADERS = 10,
+    RD_KAFKA_VTYPE_TIMESTAMP_EXACT = 11,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

@@ -425,3 +425,12 @@ Boundless Produce distinguishes an omitted timestamp from an explicit Unix
 epoch time. Use the fork's opt-in exact timestamp tag for `Some` and keep the
 legacy native default for `None`. The Boundless Kafka epoch-zero test checks
 the corresponding wire records and delivery reports.
+
+## Checked unsubscribe
+
+Upstream's `Consumer::unsubscribe` returns unit and discards the C status.
+Boundless's Kafka consumer maintenance needs the actual result, including
+when the group dispatcher returns a fatal status after local preflight.
+`BaseConsumer::unsubscribe_checked` exposes that status without changing
+the legacy trait. Boundless's unsubscribe fatal-race test checks the
+original typed Failure and selected Connection end.

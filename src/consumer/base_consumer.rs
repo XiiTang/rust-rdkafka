@@ -242,6 +242,16 @@ where
         }
     }
 
+    /// Remove the subscription and retain the native status of this call.
+    pub fn unsubscribe_checked(&self) -> KafkaResult<()> {
+        let status = unsafe { rdsys::rd_kafka_unsubscribe(self.client.native_ptr()) };
+        if status.is_error() {
+            Err(KafkaError::Global(status.into()))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Retains per-partition replies even when waiting for all replies fails.
     pub fn seek_partitions_with_outcome<T: Into<Timeout>>(
         &self,

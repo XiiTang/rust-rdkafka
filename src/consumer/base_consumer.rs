@@ -242,6 +242,26 @@ where
         }
     }
 
+    /// Subscribes like [`Consumer::subscribe`] but keeps librdkafka's
+    /// refusal code: a refused subscription, such as a repeated topic or an
+    /// invalid pattern (`_INVALID_ARG`), is `KafkaError::Global(code)`.
+    pub fn subscribe_checked(&self, topics: &[&str]) -> KafkaResult<()> {
+        let status = self.subscribe_native(topics);
+        if status.is_error() {
+            Err(KafkaError::Global(status.into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn subscribe_native(&self, topics: &[&str]) -> RDKafkaRespErr {
+        let mut tpl = TopicPartitionList::new();
+        for topic in topics {
+            tpl.add_topic_unassigned(topic);
+        }
+        unsafe { rdsys::rd_kafka_subscribe(self.client.native_ptr(), tpl.ptr()) }
+    }
+
     /// Remove the subscription and retain the native status of this call.
     pub fn unsubscribe_checked(&self) -> KafkaResult<()> {
         let status = unsafe { rdsys::rd_kafka_unsubscribe(self.client.native_ptr()) };
@@ -695,11 +715,7 @@ where
     }
 
     fn subscribe(&self, topics: &[&str]) -> KafkaResult<()> {
-        let mut tpl = TopicPartitionList::new();
-        for topic in topics {
-            tpl.add_topic_unassigned(topic);
-        }
-        let ret_code = unsafe { rdsys::rd_kafka_subscribe(self.client.native_ptr(), tpl.ptr()) };
+        let ret_code = self.subscribe_native(topics);
         if ret_code.is_error() {
             let error = unsafe { cstr_to_owned(rdsys::rd_kafka_err2str(ret_code)) };
             return Err(KafkaError::Subscription(error));

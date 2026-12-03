@@ -435,6 +435,29 @@ when the group dispatcher returns a fatal status after local preflight.
 the legacy trait. Boundless's unsubscribe fatal-race test checks the
 original typed Failure and selected Connection end.
 
+## Checked subscribe
+
+Upstream's `Consumer::subscribe` turns librdkafka's refusal into
+`KafkaError::Subscription(String)` and drops the native code, so a repeated
+topic or a malformed pattern (`_INVALID_ARG`) reaches the caller as text only
+(Boundless #1615). `BaseConsumer::subscribe_checked` returns
+`KafkaError::Global(code)` from the same native call, like
+`unsubscribe_checked`; the legacy trait method shares the topic-list
+construction and C call and keeps its string error. `StreamConsumer` still
+delegates the legacy method. Error path compared with upstream: the native
+call and its result are unchanged, only the code is kept. Boundless's
+`kafka_batch_invalid_subscription_keeps_the_native_refusal` checks the
+Program's `-186` / `_INVALID_ARG` answer.
+
+## kafka-2 position currency
+
+The native gitlink moves to the librdkafka fork's kafka-2 patches (position
+currency for Fetch, ListOffsets, leader-epoch validation and OffsetFetch
+replies; Stored Seek refusal before a version is issued; recoverable terminal
+offset reset; assignment change refused when a forced clear replaces it; and
+upstream #5213), recorded in that fork's `PATCHES.md`. No public C API
+changes, so bindings are unchanged.
+
 ## Typed overall partition Seek error
 
 Upstream stringifies the native Seek error. The Boundless outcome-bearing

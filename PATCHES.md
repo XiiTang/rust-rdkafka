@@ -451,12 +451,12 @@ Program's `-186` / `_INVALID_ARG` answer.
 
 ## kafka-2 position currency
 
-The native gitlink moves to the librdkafka fork's kafka-2 patches (position
-currency for Fetch, ListOffsets, leader-epoch validation and OffsetFetch
-replies; Stored Seek refusal before a version is issued; recoverable terminal
-offset reset; assignment change refused when a forced clear replaces it; and
-upstream #5213), recorded in that fork's `PATCHES.md`. No public C API
-changes, so bindings are unchanged.
+The native gitlink moves to the librdkafka fork's kafka-2 patches (Fetch
+replies and their out-of-range resets apply only to the current position; a
+Tail start is counted back once; Stored Seek refusal before a version is
+issued; recoverable terminal offset reset; assignment change refused when a
+forced clear replaces it; and upstream #5213), recorded in that fork's
+`PATCHES.md`. No public C API changes, so bindings are unchanged.
 
 ## Typed overall partition Seek error
 

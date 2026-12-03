@@ -467,3 +467,12 @@ an instance-termination result exposes the original name, code and detail.
 The ordinary upstream Seek shapes retain their existing behavior.
 Boundless's native partial-Seek fixture observes the actual C timeout and
 the Program's per-partition result and overall code.
+
+## Match the librdkafka 2.16.0 declarations
+
+The gitlink selects the rebuilt librdkafka 2.16.0 branch. Generate
+`rdkafka-sys/src/bindings.rs` from that checkout's public header with
+`update-bindings.sh` and bindgen 0.72.1. The retained wrapper's native calls
+and layouts must agree with the linked C library. Run the queue, pending
+commit, partition position and supplied transport regressions, then run the
+Boundless Kafka ownership and generation tests with the prepared Kafka peer.

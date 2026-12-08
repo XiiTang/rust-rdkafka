@@ -12,6 +12,7 @@ use log::{error, warn};
 use rdkafka_sys as rdsys;
 use rdkafka_sys::types::*;
 
+use crate::admin::NativeEvent;
 use crate::client::{Client, EventPollResult, NativeClient, NativeQueue};
 use crate::config::{
     ClientConfig, FromClientConfig, FromClientConfigAndContext, NativeClientConfig,
@@ -28,6 +29,80 @@ use crate::metadata::Metadata;
 use crate::topic_partition_list::{Offset, TopicPartitionList};
 use crate::util::{cstr_to_owned, NativePtr, Timeout};
 
+/// Returned native partitions and overall status, kept independently.
+#[derive(Debug)]
+pub struct PartitionOutcome {
+    /// Actual mutated/answered partition list.
+    pub partitions: TopicPartitionList,
+    /// Overall native completion error, if any.
+    pub error: Option<KafkaError>,
+}
+/// Per-partition and overall commit status. `PendingCommit` returns only actual native completion.
+pub type CommitOutcome = PartitionOutcome;
+
+/// The current conditions of one partition, read together with its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartitionConditions {
+    /// The partition's Metadata condition as the client last accepted it: the
+    /// reason of a missing or invalid topic, a topic authorization error,
+    /// an unknown topic or an unknown partition.
+    pub metadata: Option<RDKafkaErrorCode>,
+    /// The last error of an unresolved start-offset lookup the consumer is
+    /// still retrying. Maintained only with `consumer.partition.conditions`.
+    pub start: Option<RDKafkaErrorCode>,
+}
+
+/// One admitted commit's private reply queue and its consumer.
+///
+/// An empty poll is not completion. Dropping this owner releases observation,
+/// not the native request: the commit can still take effect afterward.
+pub struct PendingCommit<C: ConsumerContext = DefaultConsumerContext> {
+    // Destroy the queue before the client it belongs to.
+    queue: Option<NativeQueue>,
+    _consumer: Arc<BaseConsumer<C>>,
+}
+
+impl<C: ConsumerContext> PendingCommit<C> {
+    /// Waits for the actual native completion, retaining ownership on an empty
+    /// poll. Once an outcome has been returned, subsequent polls return `None`.
+    /// This never submits another commit.
+    pub fn poll<T: Into<Timeout>>(&mut self, timeout: T) -> Option<CommitOutcome> {
+        let event = unsafe { NativeEvent::from_ptr(self.queue.as_ref()?.poll(timeout)) }?;
+        let outcome = commit_outcome(event);
+        self.queue.take();
+        Some(outcome)
+    }
+}
+
+fn commit_outcome(event: NativeEvent) -> CommitOutcome {
+    assert_eq!(
+        unsafe { rdsys::rd_kafka_event_type(event.ptr()) },
+        rdsys::RD_KAFKA_EVENT_OFFSET_COMMIT,
+        "a private commit queue contains only OffsetCommit completion"
+    );
+    let status = unsafe { rdsys::rd_kafka_event_error(event.ptr()) };
+    let parts = unsafe { rdsys::rd_kafka_event_topic_partition_list(event.ptr()) };
+    let partitions = if parts.is_null() {
+        TopicPartitionList::new()
+    } else {
+        unsafe { TopicPartitionList::from_ptr(rdsys::rd_kafka_topic_partition_list_copy(parts)) }
+    };
+    let error = status.is_error().then(|| unsafe {
+        KafkaError::ConsumerCommit(status.into())
+            .with_reply(rdsys::rd_kafka_event_broker_reply(event.ptr()))
+    });
+    PartitionOutcome { partitions, error }
+}
+
+/// Native seek evidence. An overall timeout does not discard completed partitions.
+#[derive(Debug)]
+pub struct SeekOutcome {
+    /// The updated native per-partition replies.
+    pub partitions: TopicPartitionList,
+    /// The overall error while waiting for all replies.
+    pub error: Option<KafkaError>,
+}
+
 /// A low-level consumer that requires manual polling.
 ///
 /// This consumer must be periodically polled to make progress on rebalancing,
@@ -36,6 +111,8 @@ pub struct BaseConsumer<C = DefaultConsumerContext>
 where
     C: ConsumerContext,
 {
+    // The queue reference belongs to the client and is dropped first.
+    records: Option<NativeQueue>,
     client: Client<C>,
     queue: NativeQueue,
     group_id: Option<String>,
@@ -73,6 +150,160 @@ impl<C> BaseConsumer<C>
 where
     C: ConsumerContext,
 {
+    /// Admits one commit and retains its completion queue and consumer.
+    ///
+    /// The input is copied by librdkafka during this call. Poll the returned
+    /// owner to receive the actual overall and per-partition outcome. Dropping
+    /// it does not cancel the commit or prove that it did not take effect.
+    pub fn start_commit(
+        self: &Arc<Self>,
+        offsets: &TopicPartitionList,
+    ) -> KafkaResult<PendingCommit<C>> {
+        let queue = self.client.new_native_queue();
+        let admission = unsafe {
+            rdsys::rd_kafka_commit_queue(
+                self.client.native_ptr(),
+                offsets.ptr(),
+                queue.ptr(),
+                None,
+                ptr::null_mut(),
+            )
+        };
+        if admission.is_error() {
+            return Err(KafkaError::ConsumerCommit(admission.into()));
+        }
+        Ok(PendingCommit {
+            queue: Some(queue),
+            _consumer: self.clone(),
+        })
+    }
+
+    /// Bounds observation of a commit, retaining per-partition completion if
+    /// available. An empty poll returns a local timeout and discards this
+    /// observation queue; it does not cancel the native request. Use
+    /// [`BaseConsumer::start_commit`] to retain its eventual completion.
+    pub fn commit_within_outcome<T: Into<Timeout>>(
+        &self,
+        offsets: &TopicPartitionList,
+        timeout: T,
+    ) -> KafkaResult<CommitOutcome> {
+        let queue = self.client.new_native_queue();
+        let admission = unsafe {
+            rdsys::rd_kafka_commit_queue(
+                self.client.native_ptr(),
+                offsets.ptr(),
+                queue.ptr(),
+                None,
+                ptr::null_mut(),
+            )
+        };
+        if admission.is_error() {
+            return Err(KafkaError::ConsumerCommit(admission.into()));
+        }
+        match unsafe { NativeEvent::from_ptr(queue.poll(timeout)) } {
+            None => Ok(PartitionOutcome {
+                partitions: TopicPartitionList::new(),
+                error: Some(KafkaError::ConsumerCommit(
+                    RDKafkaErrorCode::OperationTimedOut,
+                )),
+            }),
+            Some(event) => Ok(commit_outcome(event)),
+        }
+    }
+    /// Fetches committed offsets without discarding partial native results.
+    pub fn committed_offsets_with_outcome<T: Into<Timeout>>(
+        &self,
+        offsets: TopicPartitionList,
+        timeout: T,
+    ) -> PartitionOutcome {
+        let mut native = ptr::null_mut();
+        let status = unsafe {
+            rdsys::rd_kafka_committed_with_error(
+                self.client.native_ptr(),
+                offsets.ptr(),
+                timeout.into().as_millis(),
+                &mut native,
+            )
+        };
+        let native = unsafe { crate::error::RDKafkaError::from_ptr(native) };
+        PartitionOutcome {
+            partitions: offsets,
+            error: status
+                .is_error()
+                .then(|| KafkaError::MetadataFetch(status.into()).with_native_error(&native)),
+        }
+    }
+    /// Fetches offsets for timestamps without returning unanswered timestamps as offsets.
+    pub fn offsets_for_times_with_outcome<T: Into<Timeout>>(
+        &self,
+        timestamps: TopicPartitionList,
+        timeout: T,
+    ) -> PartitionOutcome {
+        let mut native = ptr::null_mut();
+        let status = unsafe {
+            rdsys::rd_kafka_offsets_for_times_with_error(
+                self.client.native_ptr(),
+                timestamps.ptr(),
+                timeout.into().as_millis(),
+                &mut native,
+            )
+        };
+        let native = unsafe { crate::error::RDKafkaError::from_ptr(native) };
+        PartitionOutcome {
+            partitions: timestamps,
+            error: status
+                .is_error()
+                .then(|| KafkaError::MetadataFetch(status.into()).with_native_error(&native)),
+        }
+    }
+
+    /// Subscribes like [`Consumer::subscribe`] but keeps librdkafka's
+    /// refusal code: a refused subscription, such as a repeated topic or an
+    /// invalid pattern (`_INVALID_ARG`), is `KafkaError::Global(code)`.
+    pub fn subscribe_checked(&self, topics: &[&str]) -> KafkaResult<()> {
+        let status = self.subscribe_native(topics);
+        if status.is_error() {
+            Err(KafkaError::Global(status.into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn subscribe_native(&self, topics: &[&str]) -> RDKafkaRespErr {
+        let mut tpl = TopicPartitionList::new();
+        for topic in topics {
+            tpl.add_topic_unassigned(topic);
+        }
+        unsafe { rdsys::rd_kafka_subscribe(self.client.native_ptr(), tpl.ptr()) }
+    }
+
+    /// Remove the subscription and retain the native status of this call.
+    pub fn unsubscribe_checked(&self) -> KafkaResult<()> {
+        let status = unsafe { rdsys::rd_kafka_unsubscribe(self.client.native_ptr()) };
+        if status.is_error() {
+            Err(KafkaError::Global(status.into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Retains per-partition replies even when waiting for all replies fails.
+    pub fn seek_partitions_with_outcome<T: Into<Timeout>>(
+        &self,
+        partitions: TopicPartitionList,
+        timeout: T,
+    ) -> SeekOutcome {
+        let result = unsafe {
+            RDKafkaError::from_ptr(rdsys::rd_kafka_seek_partitions(
+                self.client.native_ptr(),
+                partitions.ptr(),
+                timeout.into().as_millis(),
+            ))
+        };
+        let error = result.is_error().then_some(KafkaError::SeekPartitions(result));
+        SeekOutcome { partitions, error }
+    }
+
     pub(crate) fn new(
         config: &ClientConfig,
         native_config: NativeClientConfig,
@@ -84,8 +315,7 @@ where
                 rdsys::RD_KAFKA_EVENT_REBALANCE
                     | rdsys::RD_KAFKA_EVENT_OFFSET_COMMIT
                     | rdsys::RD_KAFKA_EVENT_STATS
-                    | rdsys::RD_KAFKA_EVENT_ERROR
-                    | rdsys::RD_KAFKA_EVENT_OAUTHBEARER_TOKEN_REFRESH,
+                    | rdsys::RD_KAFKA_EVENT_ERROR,
             )
         };
         let client = Client::new(
@@ -110,7 +340,13 @@ where
             client.main_queue()
         };
 
+        let records = unsafe {
+            NativeQueue::from_ptr(rdsys::rd_kafka_queue_get_consumer_records(
+                client.native_ptr(),
+            ))
+        };
         Ok(BaseConsumer {
+            records,
             client,
             queue,
             group_id,
@@ -133,6 +369,60 @@ where
     /// The returned message lives in the memory of the consumer and cannot outlive it.
     pub fn poll<T: Into<Timeout>>(&self, timeout: T) -> Option<KafkaResult<BorrowedMessage<'_>>> {
         self.poll_queue(self.get_queue(), timeout).into()
+    }
+
+    /// Returns the current position of each assigned partition together with
+    /// its current conditions.
+    ///
+    /// The assignment is read once and each row is read from the existing
+    /// partition handle; nothing is created. A partition whose handle is gone
+    /// has offset `Offset::Invalid`, `UnknownPartition` as its error and no
+    /// conditions. Nothing is sent and nothing waits.
+    pub fn position_with_conditions(
+        &self,
+    ) -> KafkaResult<(TopicPartitionList, Vec<PartitionConditions>)> {
+        let tpl = self.assignment()?;
+        let count = tpl.count();
+        let mut metadata = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; count];
+        let mut start = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; count];
+        let error = unsafe {
+            rdsys::rd_kafka_position_conditions(
+                self.client.native_ptr(),
+                tpl.ptr(),
+                metadata.as_mut_ptr(),
+                start.as_mut_ptr(),
+            )
+        };
+        if error.is_error() {
+            return Err(KafkaError::MetadataFetch(error.into()));
+        }
+        let condition = |code: RDKafkaRespErr| code.is_error().then_some(code.into());
+        let conditions = metadata
+            .into_iter()
+            .zip(start)
+            .map(|(metadata, start)| PartitionConditions {
+                metadata: condition(metadata),
+                start: condition(start),
+            })
+            .collect();
+        Ok((tpl, conditions))
+    }
+
+    /// Polls the separate record queue without waiting.
+    ///
+    /// Set `enable.consumer.record.queue` before creating the consumer. Keep
+    /// calling [Self::poll] to serve group membership and callbacks.
+    pub fn poll_records(&self) -> Option<KafkaResult<BorrowedMessage<'_>>> {
+        self.poll_queue(self.records.as_ref()?, Duration::ZERO)
+            .into()
+    }
+
+    /// Number of operations waiting on the separate record queue.
+    #[cfg(feature = "native-test-adapter")]
+    pub fn record_queue_len_for_tests(&self) -> Option<usize> {
+        self.records
+            .as_ref()
+            .map(|queue| unsafe { rdsys::rd_kafka_queue_length(queue.ptr()) })
     }
 
     pub(crate) fn poll_queue<T: Into<Timeout>>(
@@ -198,17 +488,14 @@ where
         }
     }
 
-    fn handle_fetch_event(
-        &self,
-        event: NativePtr<RDKafkaEvent>,
-    ) -> Option<KafkaResult<BorrowedMessage<'_>>> {
+    fn handle_fetch_event(&self, event: NativeEvent) -> Option<KafkaResult<BorrowedMessage<'_>>> {
         unsafe {
             NativePtr::from_ptr(rdsys::rd_kafka_event_message_next(event.ptr()) as *mut _)
                 .map(|ptr| BorrowedMessage::from_client(ptr, Arc::new(event), self.client()))
         }
     }
 
-    fn handle_rebalance_event(&self, event: NativePtr<RDKafkaEvent>) {
+    fn handle_rebalance_event(&self, event: NativeEvent) {
         let err = unsafe { rdsys::rd_kafka_event_error(event.ptr()) };
         match err {
             rdsys::rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS
@@ -233,7 +520,7 @@ where
         }
     }
 
-    fn handle_offset_commit_event(&self, event: NativePtr<RDKafkaEvent>) {
+    fn handle_offset_commit_event(&self, event: NativeEvent) {
         let err = unsafe { rdsys::rd_kafka_event_error(event.ptr()) };
         let commit_error = if err.is_error() {
             Err(KafkaError::ConsumerCommit(err.into()))
@@ -253,7 +540,7 @@ where
         }
     }
 
-    fn handle_error_event(&self, event: NativePtr<RDKafkaEvent>) -> Option<KafkaError> {
+    fn handle_error_event(&self, event: NativeEvent) -> Option<KafkaError> {
         let rdkafka_err = unsafe { rdsys::rd_kafka_event_error(event.ptr()) };
         if rdkafka_err.is_error() {
             if rdkafka_err == rdsys::rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR__PARTITION_EOF {
@@ -262,9 +549,15 @@ where
                 unsafe { rdsys::rd_kafka_topic_partition_destroy(tp_ptr) };
                 Some(KafkaError::PartitionEOF(partition))
             } else if unsafe { rdsys::rd_kafka_event_error_is_fatal(event.ptr()) } != 0 {
-                Some(KafkaError::MessageConsumptionFatal(rdkafka_err.into()))
+                Some(unsafe {
+                    KafkaError::MessageConsumptionFatal(rdkafka_err.into())
+                        .with_reply(rdsys::rd_kafka_event_broker_reply(event.ptr()))
+                })
             } else {
-                Some(KafkaError::MessageConsumption(rdkafka_err.into()))
+                Some(unsafe {
+                    KafkaError::MessageConsumption(rdkafka_err.into())
+                        .with_reply(rdsys::rd_kafka_event_broker_reply(event.ptr()))
+                })
             }
         } else {
             None
@@ -437,11 +730,7 @@ where
     }
 
     fn subscribe(&self, topics: &[&str]) -> KafkaResult<()> {
-        let mut tpl = TopicPartitionList::new();
-        for topic in topics {
-            tpl.add_topic_unassigned(topic);
-        }
-        let ret_code = unsafe { rdsys::rd_kafka_subscribe(self.client.native_ptr(), tpl.ptr()) };
+        let ret_code = self.subscribe_native(topics);
         if ret_code.is_error() {
             let error = unsafe { cstr_to_owned(rdsys::rd_kafka_err2str(ret_code)) };
             return Err(KafkaError::Subscription(error));
@@ -560,6 +849,17 @@ where
         }
     }
 
+    fn commit_within<T: Into<Timeout>>(
+        &self,
+        offsets: &TopicPartitionList,
+        timeout: T,
+    ) -> KafkaResult<()> {
+        match self.commit_within_outcome(offsets, timeout)?.error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn commit_consumer_state(&self, mode: CommitMode) -> KafkaResult<()> {
         let error = unsafe {
             rdsys::rd_kafka_commit(self.client.native_ptr(), ptr::null_mut(), mode as i32)
@@ -654,18 +954,10 @@ where
         tpl: TopicPartitionList,
         timeout: T,
     ) -> KafkaResult<TopicPartitionList> {
-        let committed_error = unsafe {
-            rdsys::rd_kafka_committed(
-                self.client.native_ptr(),
-                tpl.ptr(),
-                timeout.into().as_millis(),
-            )
-        };
-
-        if committed_error.is_error() {
-            Err(KafkaError::MetadataFetch(committed_error.into()))
-        } else {
-            Ok(tpl)
+        let outcome = self.committed_offsets_with_outcome(tpl, timeout);
+        match outcome.error {
+            Some(error) => Err(error),
+            None => Ok(outcome.partitions),
         }
     }
 
@@ -696,20 +988,10 @@ where
         timestamps: TopicPartitionList,
         timeout: T,
     ) -> KafkaResult<TopicPartitionList> {
-        // This call will then put the offset in the offset field of this topic
-        // partition list.
-        let offsets_for_times_error = unsafe {
-            rdsys::rd_kafka_offsets_for_times(
-                self.client.native_ptr(),
-                timestamps.ptr(),
-                timeout.into().as_millis(),
-            )
-        };
-
-        if offsets_for_times_error.is_error() {
-            Err(KafkaError::MetadataFetch(offsets_for_times_error.into()))
-        } else {
-            Ok(timestamps)
+        let outcome = self.offsets_for_times_with_outcome(timestamps, timeout);
+        match outcome.error {
+            Some(error) => Err(error),
+            None => Ok(outcome.partitions),
         }
     }
 
@@ -782,7 +1064,7 @@ where
         unsafe { rdsys::rd_kafka_queue_cb_event_enable(self.queue.ptr(), None, ptr::null_mut()) }
 
         trace!("Destroying consumer: {:?}", self.client.native_ptr());
-        if self.group_id.is_some() {
+        if self.group_id.is_some() && self.client.context().supplied_transport().is_none() {
             if let Err(err) = self.close_queue() {
                 error!("Failed to close consumer queue on drop: {}", err);
             } else {
@@ -901,5 +1183,123 @@ where
 {
     fn drop(&mut self) {
         unsafe { rdsys::rd_kafka_queue_cb_event_enable(self.queue.ptr(), None, ptr::null_mut()) }
+    }
+}
+
+#[cfg(test)]
+mod pending_commit_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    struct Context {
+        queue: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    }
+    impl crate::client::ClientContext for Context {}
+    impl ConsumerContext for Context {}
+    impl Drop for Context {
+        fn drop(&mut self) {
+            assert!(
+                self.queue
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .load(Ordering::Acquire),
+                "private commit queue is destroyed before its consumer"
+            );
+        }
+    }
+
+    #[test]
+    fn an_already_queued_commit_pins_its_client_and_destroys_its_queue_first() {
+        let cluster = crate::mocking::MockCluster::new(1).unwrap();
+        cluster.create_topic("t", 1, 1).unwrap();
+        let queue = Arc::new(Mutex::new(None));
+        let consumer: Arc<BaseConsumer<Context>> = Arc::new(
+            ClientConfig::new()
+                .set("bootstrap.servers", cluster.bootstrap_servers())
+                .set("group.id", "pending-owner")
+                .set("enable.auto.commit", "false")
+                .create_with_context(Context {
+                    queue: queue.clone(),
+                })
+                .unwrap(),
+        );
+        let destroyed = consumer.client.native_client().destruction_probe();
+        let mut offsets = TopicPartitionList::new();
+        offsets
+            .add_partition_offset("t", 0, Offset::Offset(41))
+            .unwrap();
+        let mut pending = consumer.start_commit(&offsets).unwrap();
+        let private = pending.queue.as_ref().unwrap();
+        let queue_destroyed = private.destruction_probe();
+        *queue.lock().unwrap() = Some(queue_destroyed.clone());
+        drop(consumer);
+        assert!(!destroyed.load(Ordering::Acquire));
+        // Observe the actual queue state before the first poll, not an assumed
+        // elapsed interval. Native mock I/O runs independently of this thread.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { rdsys::rd_kafka_queue_length(private.ptr()) } == 0 {
+            assert!(Instant::now() < deadline, "native commit did not complete");
+            std::thread::yield_now();
+        }
+        let outcome = pending.poll(Duration::ZERO).unwrap();
+        assert!(outcome.error.is_none());
+        assert_eq!(
+            outcome.partitions.elements()[0].offset(),
+            Offset::Offset(41)
+        );
+        assert!(queue_destroyed.load(Ordering::Acquire));
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert!(pending.poll(Duration::ZERO).is_none());
+        drop(pending);
+        assert!(destroyed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn start_commit_returns_native_admission_refusal_without_a_group() {
+        let consumer: Arc<BaseConsumer> = Arc::new(ClientConfig::new().create().unwrap());
+        let mut offsets = TopicPartitionList::new();
+        offsets
+            .add_partition_offset("t", 0, Offset::Offset(1))
+            .unwrap();
+        let error = consumer.start_commit(&offsets).err().unwrap();
+        assert_eq!(
+            error.rdkafka_error_code(),
+            Some(RDKafkaErrorCode::UnknownGroup)
+        );
+    }
+}
+
+#[cfg(test)]
+mod record_queue_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn consumer_owns_record_queue_until_native_disposal() {
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("group.id", "record-queue-owner")
+            .set("enable.consumer.record.queue", "true")
+            .create()
+            .unwrap();
+        let records = consumer.records.as_ref().unwrap().destruction_probe();
+        let native = consumer.client.native_client().destruction_probe();
+        assert!(consumer.poll_records().is_none());
+        assert!(!records.load(Ordering::Acquire));
+        assert!(!native.load(Ordering::Acquire));
+        drop(consumer);
+        assert!(records.load(Ordering::Acquire));
+        assert!(native.load(Ordering::Acquire));
+
+        let default: BaseConsumer = ClientConfig::new()
+            .set("group.id", "default-queue-owner")
+            .create()
+            .unwrap();
+        assert!(default.records.is_none());
+        assert!(default.poll_records().is_none());
     }
 }

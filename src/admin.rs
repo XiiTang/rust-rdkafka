@@ -388,6 +388,12 @@ impl<C: ClientContext> AdminClient<C> {
     }
 
     /// Returns the client underlying this admin client.
+    /// Service global errors and private authentication, independently of admin results.
+    pub fn poll_maintenance<T: Into<Timeout>>(&self, timeout: T) {
+        let queue = self.client.main_queue();
+        let _ = self.client.poll_event(&queue, timeout);
+    }
+    /// Access the underlying native client.
     pub fn inner(&self) -> &Client<C> {
         &self.client
     }
@@ -402,6 +408,15 @@ impl FromClientConfig for AdminClient<DefaultClientContext> {
 impl<C: ClientContext> FromClientConfigAndContext<C> for AdminClient<C> {
     fn from_config_and_context(config: &ClientConfig, context: C) -> KafkaResult<AdminClient<C>> {
         let native_config = config.create_native_config()?;
+        unsafe {
+            rdsys::rd_kafka_conf_set_events(
+                native_config.ptr(),
+                rdsys::RD_KAFKA_EVENT_ERROR
+                    | rdsys::RD_KAFKA_EVENT_LOG
+                    | rdsys::RD_KAFKA_EVENT_STATS,
+            );
+        }
+
         // librdkafka only provides consumer and producer types. We follow the
         // example of the Python bindings in choosing to pretend to be a
         // producer, as producer clients are allegedly more lightweight. [0]
@@ -462,7 +477,36 @@ fn start_poll_thread(queue: Arc<NativeQueue>, should_stop: Arc<AtomicBool>) -> J
         .expect("Failed to start polling thread")
 }
 
-pub(crate) type NativeEvent = NativePtr<RDKafkaEvent>;
+// All report-loop and BorrowedMessage Arcs share this same owner.
+pub(crate) struct NativeEvent {
+    native: Option<NativePtr<RDKafkaEvent>>,
+    #[cfg(test)]
+    destroyed: Arc<AtomicBool>,
+}
+impl NativeEvent {
+    pub(crate) unsafe fn from_ptr(ptr: *mut RDKafkaEvent) -> Option<Self> {
+        NativePtr::from_ptr(ptr).map(|native| Self {
+            native: Some(native),
+            #[cfg(test)]
+            destroyed: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    pub(crate) fn ptr(&self) -> *mut RDKafkaEvent {
+        self.native.as_ref().unwrap().ptr()
+    }
+    #[cfg(test)]
+    pub(crate) fn destruction_probe(&self) -> Arc<AtomicBool> {
+        self.destroyed.clone()
+    }
+}
+
+impl Drop for NativeEvent {
+    fn drop(&mut self) {
+        drop(self.native.take());
+        #[cfg(test)]
+        self.destroyed.store(true, Ordering::SeqCst);
+    }
+}
 
 unsafe impl KafkaDrop for RDKafkaEvent {
     const TYPE: &'static str = "event";
@@ -472,11 +516,14 @@ unsafe impl KafkaDrop for RDKafkaEvent {
 unsafe impl Send for NativeEvent {}
 unsafe impl Sync for NativeEvent {}
 
-impl NativePtr<RDKafkaEvent> {
+impl NativeEvent {
     fn check_error(&self) -> KafkaResult<()> {
         let err = unsafe { rdsys::rd_kafka_event_error(self.ptr()) };
         if err.is_error() {
-            Err(KafkaError::AdminOp(err.into()))
+            Err(unsafe {
+                KafkaError::AdminOp(err.into())
+                    .with_reply(rdsys::rd_kafka_event_broker_reply(self.ptr()))
+            })
         } else {
             Ok(())
         }
@@ -643,7 +690,16 @@ fn check_rdkafka_invalid_arg(res: RDKafkaRespErr, err_buf: &ErrBuf) -> KafkaResu
 
 /// The result of an individual CreateTopic, DeleteTopic, or
 /// CreatePartition operation.
-pub type TopicResult = Result<String, (String, RDKafkaErrorCode)>;
+/// A failed resource result, retaining its key and decoded partial data.
+#[derive(Debug)]
+pub struct ResourceError<K> {
+    /// Key and any partial data of the resource that answered.
+    pub resource: K,
+    /// Native status and its original decoded reply.
+    pub error: crate::error::RDKafkaError,
+}
+/// The keyed result of creating, deleting or expanding one topic.
+pub type TopicResult = Result<String, ResourceError<String>>;
 
 fn build_topic_results(topics: *const *const RDKafkaTopicResult, n: usize) -> Vec<TopicResult> {
     let mut out = Vec::with_capacity(n);
@@ -651,8 +707,19 @@ fn build_topic_results(topics: *const *const RDKafkaTopicResult, n: usize) -> Ve
         let topic = unsafe { *topics.add(i) };
         let name = unsafe { cstr_to_owned(rdsys::rd_kafka_topic_result_name(topic)) };
         let err = unsafe { rdsys::rd_kafka_topic_result_error(topic) };
-        if err.is_error() {
-            out.push(Err((name, err.into())));
+        let reply = unsafe { rdsys::rd_kafka_topic_result_broker_reply(topic) };
+        if err.is_error() || unsafe { reply.as_ref() }.is_some_and(|reply| reply.code != 0) {
+            let error = unsafe {
+                crate::error::RDKafkaError::from_result(
+                    err,
+                    rdsys::rd_kafka_topic_result_error_string(topic),
+                    reply,
+                )
+            };
+            out.push(Err(ResourceError {
+                resource: name,
+                error,
+            }));
         } else {
             out.push(Ok(name));
         }
@@ -661,19 +728,27 @@ fn build_topic_results(topics: *const *const RDKafkaTopicResult, n: usize) -> Ve
 }
 
 /// The result of a DeleteGroup operation.
-pub type GroupResult = Result<String, (String, RDKafkaErrorCode)>;
+pub type GroupResult = Result<String, ResourceError<String>>;
 
 fn build_group_results(groups: *const *const RDKafkaGroupResult, n: usize) -> Vec<GroupResult> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let group = unsafe { *groups.add(i) };
         let name = unsafe { cstr_to_owned(rdsys::rd_kafka_group_result_name(group)) };
-        let err = unsafe {
-            let err = rdsys::rd_kafka_group_result_error(group);
-            rdsys::rd_kafka_error_code(err)
-        };
+        let native = unsafe { rdsys::rd_kafka_group_result_error(group) };
+        let err = unsafe { rdsys::rd_kafka_error_code(native) };
         if err.is_error() {
-            out.push(Err((name, err.into())));
+            let error = unsafe {
+                crate::error::RDKafkaError::from_result(
+                    err,
+                    rdsys::rd_kafka_error_string(native),
+                    rdsys::rd_kafka_error_broker_reply(native),
+                )
+            };
+            out.push(Err(ResourceError {
+                resource: name,
+                error,
+            }));
         } else {
             out.push(Ok(name));
         }
@@ -1051,7 +1126,7 @@ impl Future for DeleteRecordsFuture {
 //
 
 /// The result of an individual DescribeConfig operation.
-pub type ConfigResourceResult = Result<ConfigResource, RDKafkaErrorCode>;
+pub type ConfigResourceResult = Result<ConfigResource, ResourceError<ConfigResource>>;
 
 /// Specification of a configurable resource.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1245,10 +1320,26 @@ impl Future for DescribeConfigsFuture {
                     is_sensitive: unsafe { rdsys::rd_kafka_ConfigEntry_is_sensitive(entry) } != 0,
                 });
             }
-            out.push(Ok(ConfigResource {
+            let value = ConfigResource {
                 specifier,
                 entries: entries_out,
-            }))
+            };
+            let status = unsafe { rdsys::rd_kafka_ConfigResource_error(resource) };
+            if status.is_error() {
+                let error = unsafe {
+                    crate::error::RDKafkaError::from_result(
+                        status,
+                        rdsys::rd_kafka_ConfigResource_error_string(resource),
+                        rdsys::rd_kafka_ConfigResource_broker_reply(resource),
+                    )
+                };
+                out.push(Err(ResourceError {
+                    resource: value,
+                    error,
+                }));
+            } else {
+                out.push(Ok(value));
+            }
         }
         Poll::Ready(Ok(out))
     }
@@ -1259,8 +1350,7 @@ impl Future for DescribeConfigsFuture {
 //
 
 /// The result of an individual AlterConfig operation.
-pub type AlterConfigsResult =
-    Result<OwnedResourceSpecifier, (OwnedResourceSpecifier, RDKafkaErrorCode)>;
+pub type AlterConfigsResult = Result<OwnedResourceSpecifier, ResourceError<OwnedResourceSpecifier>>;
 
 /// Configuration for an AlterConfig operation.
 pub struct AlterConfig<'a> {
@@ -1346,7 +1436,22 @@ impl Future for AlterConfigsFuture {
         for i in 0..n {
             let resource = unsafe { *resources.add(i) };
             let specifier = extract_config_specifier(resource)?;
-            out.push(Ok(specifier));
+            let status = unsafe { rdsys::rd_kafka_ConfigResource_error(resource) };
+            if status.is_error() {
+                let error = unsafe {
+                    crate::error::RDKafkaError::from_result(
+                        status,
+                        rdsys::rd_kafka_ConfigResource_error_string(resource),
+                        rdsys::rd_kafka_ConfigResource_broker_reply(resource),
+                    )
+                };
+                out.push(Err(ResourceError {
+                    resource: specifier,
+                    error,
+                }));
+            } else {
+                out.push(Ok(specifier));
+            }
         }
         Poll::Ready(Ok(out))
     }

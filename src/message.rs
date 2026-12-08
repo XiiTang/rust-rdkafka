@@ -234,6 +234,36 @@ pub trait Message {
 pub struct BorrowedHeaders;
 
 impl BorrowedHeaders {
+    /// Borrows a complete header name as bytes and its optional value.
+    /// Embedded NUL and invalid UTF-8 are preserved. A null value differs from
+    /// a present empty value; an absent index returns `None`.
+    pub fn try_get_bytes(&self, idx: usize) -> Option<(&[u8], Option<&[u8]>)> {
+        let mut name = ptr::null();
+        let mut name_size = 0;
+        let mut value = ptr::null();
+        let mut value_size = 0;
+        let error = unsafe {
+            rdsys::rd_kafka_header_get_all_with_name_size(
+                self.as_native_ptr(),
+                idx,
+                &mut name,
+                &mut name_size,
+                &mut value,
+                &mut value_size,
+            )
+        };
+        if error.is_error() {
+            None
+        } else {
+            unsafe {
+                Some((
+                    util::ptr_to_slice(name.cast(), name_size),
+                    (!value.is_null()).then(|| util::ptr_to_slice(value, value_size)),
+                ))
+            }
+        }
+    }
+
     unsafe fn from_native_ptr<T>(
         _owner: &T,
         headers_ptr: *mut rdsys::rd_kafka_headers_t,
@@ -307,6 +337,11 @@ impl Headers for BorrowedHeaders {
 /// To transform a `BorrowedMessage` into a [`OwnedMessage`], use the
 /// [`detach`](BorrowedMessage::detach) method.
 pub struct BorrowedMessage<'a> {
+    // Test NativePtrs also contain destruction probes. Keep that instrumentation
+    // out of the delivery result's inline message storage.
+    #[cfg(test)]
+    ptr: Box<NativePtr<RDKafkaMessage>>,
+    #[cfg(not(test))]
     ptr: NativePtr<RDKafkaMessage>,
     _event: Arc<NativeEvent>,
     _owner: PhantomData<&'a u8>,
@@ -332,6 +367,35 @@ impl fmt::Debug for BorrowedMessage<'_> {
 }
 
 impl<'a> BorrowedMessage<'a> {
+    fn new(ptr: NativePtr<RDKafkaMessage>, event: Arc<NativeEvent>) -> Self {
+        Self {
+            #[cfg(test)]
+            ptr: Box::new(ptr),
+            #[cfg(not(test))]
+            ptr,
+            _event: event,
+            _owner: PhantomData,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn event_for_tests(&self) -> Arc<NativeEvent> {
+        self._event.clone()
+    }
+
+    /// Native delivery persistence status; local enqueue is not persistence.
+    pub fn persistence_status(&self) -> &'static str {
+        unsafe {
+            match rdsys::rd_kafka_message_status(self.ptr.ptr()) {
+                rdsys::rd_kafka_msg_status_t::RD_KAFKA_MSG_STATUS_NOT_PERSISTED => "not_persisted",
+                rdsys::rd_kafka_msg_status_t::RD_KAFKA_MSG_STATUS_POSSIBLY_PERSISTED => {
+                    "possibly_persisted"
+                }
+                rdsys::rd_kafka_msg_status_t::RD_KAFKA_MSG_STATUS_PERSISTED => "persisted",
+            }
+        }
+    }
+
     /// Creates a new `BorrowedMessage` that wraps the native Kafka message
     /// pointer returned by a consumer. The lifetime of the message will be
     /// bound to the lifetime of the consumer passed as parameter. This method
@@ -350,13 +414,9 @@ impl<'a> BorrowedMessage<'a> {
                 }
                 e => KafkaError::MessageConsumption(e.into()),
             };
-            Err(err)
+            Err(err.with_reply(rdsys::rd_kafka_message_broker_reply(ptr.ptr())))
         } else {
-            Ok(BorrowedMessage {
-                ptr,
-                _event: event,
-                _owner: PhantomData,
-            })
+            Ok(Self::new(ptr, event))
         }
     }
 
@@ -369,14 +429,11 @@ impl<'a> BorrowedMessage<'a> {
         event: Arc<NativeEvent>,
         _client: &'a C,
     ) -> DeliveryResult<'a> {
-        let borrowed_message = BorrowedMessage {
-            ptr: NativePtr::from_ptr(ptr).unwrap(),
-            _event: event,
-            _owner: PhantomData,
-        };
+        let borrowed_message = Self::new(NativePtr::from_ptr(ptr).unwrap(), event);
         if (*ptr).err.is_error() {
             Err((
-                KafkaError::MessageProduction((*ptr).err.into()),
+                KafkaError::MessageProduction((*ptr).err.into())
+                    .with_reply(rdsys::rd_kafka_message_broker_reply(ptr)),
                 borrowed_message,
             ))
         } else {
@@ -879,5 +936,38 @@ mod test {
                 value: Some("value2")
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod response_text_tests {
+    use super::*;
+    #[test]
+    fn raw_header_names_keep_their_complete_octets() {
+        let cases: &[(&[u8], Option<&[u8]>)] = &[
+            (&[255], None),
+            (b"a\0b", Some(b"")),
+            (b"", Some(&[0, 255])),
+            (&[255], Some(b"last")),
+        ];
+        let owned = OwnedHeaders::new_with_capacity(cases.len());
+        for (name, value) in cases {
+            let result = unsafe {
+                rdsys::rd_kafka_header_add(
+                    owned.as_borrowed().as_native_ptr() as *mut _,
+                    name.as_ptr().cast(),
+                    name.len() as _,
+                    value.map_or(ptr::null(), |v| v.as_ptr().cast()),
+                    value.map_or(0, |v| v.len()) as _,
+                )
+            };
+            assert!(!result.is_error());
+        }
+        let headers = owned.as_borrowed();
+        for (index, expected) in cases.iter().enumerate() {
+            assert_eq!(headers.try_get_bytes(index), Some(*expected));
+        }
+        assert_eq!(headers.try_get_bytes(cases.len()), None);
+        assert_eq!(headers.try_get_bytes(usize::MAX), None);
     }
 }

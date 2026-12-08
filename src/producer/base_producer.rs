@@ -41,6 +41,7 @@
 //! acknowledge messages quickly enough. If this error is returned, the caller
 //! should wait and try again.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::marker::PhantomData;
@@ -50,7 +51,7 @@ use std::ptr;
 use std::slice;
 use std::str;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ use rdkafka_sys as rdsys;
 use rdkafka_sys::rd_kafka_vtype_t::*;
 use rdkafka_sys::types::*;
 
+use crate::admin::NativeEvent;
 use crate::client::{Client, EventPollResult, NativeQueue};
 use crate::config::{ClientConfig, FromClientConfig, FromClientConfigAndContext};
 use crate::consumer::ConsumerGroupMetadata;
@@ -68,7 +70,7 @@ use crate::producer::{
     DefaultProducerContext, Partitioner, Producer, ProducerContext, PurgeConfig,
 };
 use crate::topic_partition_list::TopicPartitionList;
-use crate::util::{Deadline, IntoOpaque, NativePtr, Timeout};
+use crate::util::{Deadline, IntoOpaque, Timeout};
 
 pub use crate::message::DeliveryResult;
 
@@ -278,8 +280,7 @@ where
                 native_config.ptr(),
                 rdsys::RD_KAFKA_EVENT_DR
                     | rdsys::RD_KAFKA_EVENT_STATS
-                    | rdsys::RD_KAFKA_EVENT_ERROR
-                    | rdsys::RD_KAFKA_EVENT_OAUTHBEARER_TOKEN_REFRESH,
+                    | rdsys::RD_KAFKA_EVENT_ERROR,
             )
         };
         let client = Client::new_context_arc(
@@ -339,6 +340,74 @@ where
     client: Client<C>,
     queue: NativeQueue,
     _partitioner: PhantomData<Part>,
+    // Dropped after `client` and `queue`, once librdkafka is destroyed.
+    outstanding: Outstanding<<C as ProducerContext<Part>>::DeliveryOpaque>,
+    #[cfg(test)]
+    leave_reports_unread: AtomicBool,
+    #[cfg(feature = "native-test-adapter")]
+    event_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+/// The delivery opaques librdkafka holds. Each is taken back exactly once: by
+/// its delivery report, by its refused send, or, for one whose report was
+/// never read, when this set is dropped after native destruction, which
+/// destroys unread reports without returning their opaques. Every opaque is
+/// tracked: `IntoOpaque::into_ptr` may allocate whatever the type holds, so a
+/// type without drop glue can still own memory that only `from_ptr` frees.
+struct Outstanding<D: IntoOpaque> {
+    pointers: Mutex<HashMap<usize, usize>>,
+    _opaque: PhantomData<D>,
+}
+
+impl<D: IntoOpaque> Outstanding<D> {
+    fn new() -> Self {
+        Outstanding {
+            pointers: Mutex::new(HashMap::new()),
+            _opaque: PhantomData,
+        }
+    }
+
+    fn pointers(&self) -> MutexGuard<'_, HashMap<usize, usize>> {
+        self.pointers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records an opaque about to be handed to librdkafka.
+    fn insert(&self, ptr: *mut c_void) {
+        *self.pointers().entry(ptr as usize).or_default() += 1;
+    }
+
+    /// Takes back an opaque librdkafka returned.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be an opaque recorded by `insert` and returned once.
+    unsafe fn take(&self, ptr: *mut c_void) -> D {
+        {
+            let mut pointers = self.pointers();
+            if let Some(count) = pointers.get_mut(&(ptr as usize)) {
+                *count -= 1;
+                if *count == 0 {
+                    pointers.remove(&(ptr as usize));
+                }
+            }
+        }
+        unsafe { D::from_ptr(ptr) }
+    }
+}
+
+impl<D: IntoOpaque> Drop for Outstanding<D> {
+    fn drop(&mut self) {
+        let pointers = self
+            .pointers
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (ptr, count) in pointers.drain() {
+            for _ in 0..count {
+                // SAFETY: librdkafka is destroyed, so no report can return it.
+                drop(unsafe { D::from_ptr(ptr as *mut c_void) });
+            }
+        }
+    }
 }
 
 impl<C, Part> fmt::Debug for BaseProducer<C, Part>
@@ -366,6 +435,11 @@ where
             client,
             queue,
             _partitioner: PhantomData,
+            outstanding: Outstanding::new(),
+            #[cfg(test)]
+            leave_reports_unread: AtomicBool::new(false),
+            #[cfg(feature = "native-test-adapter")]
+            event_hook: Mutex::new(None),
         }
     }
 
@@ -398,7 +472,11 @@ where
         }
     }
 
-    fn handle_delivery_report_event(&self, event: NativePtr<RDKafkaEvent>) {
+    fn handle_delivery_report_event(&self, event: NativeEvent) {
+        #[cfg(test)]
+        if self.leave_reports_unread.load(Ordering::SeqCst) {
+            return;
+        }
         let max_messages = unsafe { rdsys::rd_kafka_event_message_count(event.ptr()) };
         let messages: Vec<*const RDKafkaMessage> = Vec::with_capacity(max_messages);
 
@@ -416,9 +494,23 @@ where
         for msg in messages {
             let delivery_result =
                 unsafe { BorrowedMessage::from_dr_event(msg as *mut _, ev.clone(), self.client()) };
-            let delivery_opaque = unsafe { C::DeliveryOpaque::from_ptr((*msg)._private) };
+            let delivery_opaque = unsafe { self.outstanding.take((*msg)._private) };
             self.context().delivery(&delivery_result, delivery_opaque);
         }
+        #[cfg(feature = "native-test-adapter")]
+        {
+            let hook = self.event_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+    }
+
+    /// Test fixture hook after delivery callbacks return, while the actual
+    /// delivery event is still alive. Never enabled by release dependencies.
+    #[cfg(feature = "native-test-adapter")]
+    pub fn set_delivery_event_hook_for_tests(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.event_hook.lock().unwrap() = Some(hook);
     }
 
     /// Returns a pointer to the native Kafka client.
@@ -467,6 +559,7 @@ where
             Err(nul_error) => return Err((nul_error.into(), record)),
         };
         let opaque_ptr = record.delivery_opaque.into_ptr();
+        self.outstanding.insert(opaque_ptr);
         let produce_error = unsafe {
             rdsys::rd_kafka_producev(
                 self.native_ptr(),
@@ -484,7 +577,11 @@ where
                 key_len,
                 RD_KAFKA_VTYPE_OPAQUE,
                 opaque_ptr,
-                RD_KAFKA_VTYPE_TIMESTAMP,
+                if record.timestamp.is_some() {
+                    RD_KAFKA_VTYPE_TIMESTAMP_EXACT
+                } else {
+                    RD_KAFKA_VTYPE_TIMESTAMP
+                },
                 record.timestamp.unwrap_or(0),
                 RD_KAFKA_VTYPE_HEADERS,
                 record
@@ -495,7 +592,7 @@ where
             )
         };
         if produce_error.is_error() {
-            record.delivery_opaque = unsafe { C::DeliveryOpaque::from_ptr(opaque_ptr) };
+            record.delivery_opaque = unsafe { self.outstanding.take(opaque_ptr) };
             Err((KafkaError::MessageProduction(produce_error.into()), record))
         } else {
             // The kafka producer now owns the headers
@@ -639,6 +736,8 @@ where
     fn drop(&mut self) {
         self.purge(PurgeConfig::default().queue().inflight());
         // Still have to flush after purging to get the results that have been made ready by the purge
+        // Reports still unread are destroyed with the client; their opaques are
+        // reclaimed when `outstanding` drops after it.
         if let Err(err) = self.flush(Timeout::After(Duration::from_millis(500))) {
             warn!(
                 "Failed to flush outstanding messages while dropping the producer: {:?}",
@@ -818,5 +917,263 @@ where
             };
         }
         trace!("ThreadedProducer destroyed");
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use crate::{client::ClientContext, mocking::MockCluster};
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    struct Kept {
+        native_destroyed: Vec<Arc<AtomicBool>>,
+        drops: Arc<AtomicUsize>,
+    }
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            for probe in &self.native_destroyed {
+                assert!(
+                    probe.load(Ordering::SeqCst),
+                    "client and queue destruction must precede unread reclaim"
+                );
+            }
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[derive(Clone, Default)]
+    struct Reports {
+        events: Arc<Mutex<Vec<Arc<NativeEvent>>>>,
+        count: Arc<AtomicUsize>,
+        unwind: bool,
+    }
+    impl ClientContext for Reports {}
+    impl ProducerContext for Reports {
+        type DeliveryOpaque = Arc<Kept>;
+        fn delivery(&self, result: &DeliveryResult<'_>, opaque: Self::DeliveryOpaque) {
+            let message = match result {
+                Ok(message) | Err((_, message)) => message,
+            };
+            let event = message.event_for_tests();
+            // The opaque is the callback's to drop; the event holds no Rust
+            // owner for it.
+            drop(opaque);
+            self.count.fetch_add(1, Ordering::SeqCst);
+            if self.unwind {
+                panic!("delivery callback unwind");
+            }
+            self.events.lock().unwrap().push(event);
+        }
+    }
+    struct ReleaseEvents(Arc<Mutex<Vec<Arc<NativeEvent>>>>);
+    impl Drop for ReleaseEvents {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
+    }
+    fn producer(bootstrap: &str, reports: Reports) -> BaseProducer<Reports> {
+        ClientConfig::new()
+            .set("bootstrap.servers", bootstrap)
+            .set("message.max.bytes", "1000")
+            .create_with_context(reports)
+            .unwrap()
+    }
+    fn send(
+        producer: &BaseProducer<Reports>,
+        drops: &Arc<AtomicUsize>,
+        topic: &str,
+        payload: &[u8],
+    ) -> bool {
+        producer
+            .send(
+                BaseRecord::<(), _, _>::with_opaque_to(
+                    topic,
+                    Arc::new(Kept {
+                        native_destroyed: vec![],
+                        drops: drops.clone(),
+                    }),
+                )
+                .payload(payload),
+            )
+            .is_ok()
+    }
+    fn poll_until(producer: &BaseProducer<Reports>, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while producer.context().count.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < deadline, "delivery reports");
+            producer.poll(Duration::from_millis(50));
+        }
+    }
+    #[test]
+    fn delivery_opaques_return_at_the_callback_and_events_still_destroy() {
+        let cluster = MockCluster::new(1).unwrap();
+        cluster.create_topic("keeps", 1, 1).unwrap();
+        let bootstrap = cluster.bootstrap_servers();
+        for success in [true, false] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let reports = Reports::default();
+            let p = producer(
+                if success { &bootstrap } else { "127.0.0.1:1" },
+                reports.clone(),
+            );
+            let _release = ReleaseEvents(reports.events.clone());
+            for _ in 0..3 {
+                assert!(send(&p, &drops, "keeps", b"v"));
+            }
+            if !success {
+                p.purge(PurgeConfig::default().queue().inflight());
+            }
+            poll_until(&p, 3);
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                3,
+                "each opaque is reclaimed at its callback"
+            );
+            let probes: Vec<_> = {
+                let events = reports.events.lock().unwrap();
+                if !success {
+                    assert!(
+                        events
+                            .windows(2)
+                            .any(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
+                        "hold an actual multi-record event"
+                    );
+                }
+                events.iter().map(|event| event.destruction_probe()).collect()
+            };
+            assert!(
+                probes.iter().all(|probe| !probe.load(Ordering::SeqCst)),
+                "held events stay native"
+            );
+            reports.events.lock().unwrap().clear();
+            assert!(
+                probes.iter().all(|probe| probe.load(Ordering::SeqCst)),
+                "released events are destroyed"
+            );
+            assert!(!send(&p, &drops, "keeps", &[0; 2000]));
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                4,
+                "refused send returns its original opaque"
+            );
+            drop(p);
+            assert_eq!(drops.load(Ordering::SeqCst), 4);
+        }
+    }
+    #[test]
+    fn callback_unwind_reclaims_its_opaque() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let reports = Reports {
+            unwind: true,
+            ..Reports::default()
+        };
+        let p = producer("127.0.0.1:1", reports);
+        assert!(send(&p, &drops, "unwind", b"v"));
+        p.purge(PurgeConfig::default().queue().inflight());
+        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_until(&p, 1)));
+        assert!(end.is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        drop(p);
+    }
+    #[test]
+    fn unread_report_opaques_are_reclaimed_after_native_destruction() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let reports = Reports::default();
+        let p = producer("127.0.0.1:1", reports.clone());
+        p.leave_reports_unread.store(true, Ordering::SeqCst);
+        let probes = vec![
+            p.client.native_client().destruction_probe(),
+            p.queue.destruction_probe(),
+        ];
+        for _ in 0..3 {
+            let keep = Arc::new(Kept {
+                native_destroyed: probes.clone(),
+                drops: drops.clone(),
+            });
+            assert!(p
+                .send(BaseRecord::<(), _, _>::with_opaque_to("unread", keep).payload(b"v"))
+                .is_ok());
+        }
+        drop(p); // Real upstream purge/flush; fixture leaves opaques unconverted.
+        assert_eq!(reports.count.load(Ordering::SeqCst), 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+    }
+    static CONVERSIONS: AtomicUsize = AtomicUsize::new(0);
+    struct Converted(usize);
+    impl IntoOpaque for Converted {
+        fn into_ptr(self) -> *mut c_void {
+            Box::into_raw(Box::new(self)).cast()
+        }
+        unsafe fn from_ptr(ptr: *mut c_void) -> Self {
+            CONVERSIONS.fetch_add(1, Ordering::SeqCst);
+            *unsafe { Box::from_raw(ptr.cast::<Self>()) }
+        }
+    }
+    struct Converting;
+    impl ClientContext for Converting {}
+    impl ProducerContext for Converting {
+        type DeliveryOpaque = Converted;
+        fn delivery(&self, _: &DeliveryResult<'_>, opaque: Converted) {
+            assert!(opaque.0 < 3);
+        }
+    }
+    #[test]
+    fn unread_opaques_without_drop_glue_and_duplicate_encodings_are_reclaimed() {
+        assert!(!mem::needs_drop::<Converted>());
+        let p: BaseProducer<Converting> = ClientConfig::new()
+            .set("bootstrap.servers", "127.0.0.1:1")
+            .create_with_context(Converting)
+            .unwrap();
+        p.leave_reports_unread.store(true, Ordering::SeqCst);
+        for i in 0..3 {
+            assert!(p
+                .send(
+                    BaseRecord::<(), _, _>::with_opaque_to("converted", Converted(i)).payload(b"v")
+                )
+                .is_ok());
+        }
+        drop(p);
+        assert_eq!(CONVERSIONS.load(Ordering::SeqCst), 3);
+    }
+    static DUPLICATE_CONVERSIONS: AtomicUsize = AtomicUsize::new(0);
+    struct Duplicate(usize);
+    impl IntoOpaque for Duplicate {
+        fn into_ptr(self) -> *mut c_void {
+            self.0 as *mut c_void
+        }
+        unsafe fn from_ptr(ptr: *mut c_void) -> Self {
+            DUPLICATE_CONVERSIONS.fetch_add(1, Ordering::SeqCst);
+            Duplicate(ptr as usize)
+        }
+    }
+    struct Duplicating;
+    impl ClientContext for Duplicating {}
+    impl ProducerContext for Duplicating {
+        type DeliveryOpaque = Duplicate;
+        fn delivery(&self, _: &DeliveryResult<'_>, _: Duplicate) {
+            panic!("reports deliberately unread");
+        }
+    }
+    #[test]
+    fn native_unread_duplicate_and_null_encodings_each_reclaim_once() {
+        let p: BaseProducer<Duplicating> = ClientConfig::new()
+            .set("bootstrap.servers", "127.0.0.1:1")
+            .create_with_context(Duplicating)
+            .unwrap();
+        p.leave_reports_unread.store(true, Ordering::SeqCst);
+        for encoding in [0, 0, 7, 7] {
+            assert!(p
+                .send(
+                    BaseRecord::<(), _, _>::with_opaque_to("duplicates", Duplicate(encoding))
+                        .payload(b"v")
+                )
+                .is_ok());
+        }
+        drop(p);
+        assert_eq!(DUPLICATE_CONVERSIONS.load(Ordering::SeqCst), 4);
     }
 }

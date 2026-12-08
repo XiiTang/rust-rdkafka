@@ -11,7 +11,6 @@
 //! [`consumer`]: crate::consumer
 //! [`producer`]: crate::producer
 
-use std::error::Error;
 use std::ffi::{CStr, CString};
 use std::mem::ManuallyDrop;
 use std::os::raw::c_char;
@@ -32,7 +31,74 @@ use crate::log::{debug, error, info, trace, warn};
 use crate::metadata::Metadata;
 use crate::mocking::MockCluster;
 use crate::statistics::Statistics;
-use crate::util::{self, ErrBuf, KafkaDrop, NativePtr, Timeout};
+use crate::util::{ErrBuf, KafkaDrop, NativePtr, Timeout};
+
+/// One failed group-list subrequest with its broker and request context.
+#[derive(Debug)]
+pub struct BrokerRequestError {
+    /// Addressed broker id.
+    pub broker_id: i32,
+    /// Addressed broker authority.
+    pub peer: String,
+    /// ListGroups or DescribeGroups API key.
+    pub api_key: i16,
+    /// Selected version, absent if construction failed before selection.
+    pub api_version: Option<i16>,
+    /// Native error and its own decoded reply, if any.
+    pub error: KafkaError,
+}
+/// Completed groups and all failed subrequests, independent of overall status.
+pub struct GroupListOutcome {
+    /// Completely decoded groups, if a list was returned.
+    pub groups: Option<GroupList>,
+    /// Every callback-observed failed subrequest of this call.
+    pub broker_errors: Vec<BrokerRequestError>,
+    /// Unchanged overall native status.
+    pub error: Option<KafkaError>,
+}
+
+// The native array stays owned through every conversion and early return.
+unsafe fn broker_request_errors(
+    ptr: *mut rdsys::rd_kafka_group_list_broker_error_t,
+    count: usize,
+) -> KafkaResult<Vec<BrokerRequestError>> {
+    struct Errors(*mut rdsys::rd_kafka_group_list_broker_error_t, usize);
+    impl Drop for Errors {
+        fn drop(&mut self) {
+            unsafe { rdsys::rd_kafka_group_list_broker_errors_destroy(self.0, self.1) }
+        }
+    }
+    let errors = Errors(ptr, count);
+    (0..count)
+        .map(|i| broker_request_error(&*errors.0.add(i)))
+        .collect()
+}
+
+/// Copies one native group-request error before its array owner is released.
+fn broker_request_error(
+    item: &rdsys::rd_kafka_group_list_broker_error_t,
+) -> KafkaResult<BrokerRequestError> {
+    let code = unsafe { rdsys::rd_kafka_error_code(item.error) };
+    let error = unsafe {
+        KafkaError::GroupListFetch(code.into())
+            .with_reply(rdsys::rd_kafka_error_broker_reply(item.error))
+    };
+    let _ = error.broker_reply()?;
+    let peer = unsafe { CStr::from_ptr(item.peer) }
+        .to_str()
+        .map_err(|_| KafkaError::InvalidResponse {
+            part: "broker_errors[].peer",
+            error: Some(Box::new(error.clone())),
+        })?
+        .to_owned();
+    Ok(BrokerRequestError {
+        broker_id: item.broker_id,
+        peer,
+        api_key: item.api_key,
+        api_version: (item.api_version >= 0).then_some(item.api_version),
+        error,
+    })
+}
 
 /// Client-level context.
 ///
@@ -48,15 +114,21 @@ use crate::util::{self, ErrBuf, KafkaDrop, NativePtr, Timeout};
 /// [`ConsumerContext`]: crate::consumer::ConsumerContext
 /// [`ProducerContext`]: crate::producer::ProducerContext
 pub trait ClientContext: Send + Sync {
-    /// Whether to periodically refresh the SASL `OAUTHBEARER` token
-    /// by calling [`ClientContext::generate_oauth_token`].
-    ///
-    /// If disabled, librdkafka's default token refresh callback is used
-    /// instead.
-    ///
-    /// This parameter is only relevant when using the `OAUTHBEARER` SASL
-    /// mechanism.
-    const ENABLE_REFRESH_OAUTH_TOKEN: bool = false;
+    /// Optional caller-owned transport boundary for every broker connection.
+    fn supplied_transport(&self) -> Option<&crate::transport::SuppliedTransport> {
+        None
+    }
+    /// Admit a new SASL exchange for the actual broker authority. Also called
+    /// for in-place reauthentication, before the provider consumes credentials.
+    /// Runs synchronously on a broker thread; failures do not expose diagnostics.
+    fn authorize_sasl(&self, _broker: &str) -> Result<(), crate::sasl::Error> {
+        Ok(())
+    }
+    /// The caller-owned SASL state machine, invoked on broker threads. Every
+    /// SASL client requires one: the native mechanism engines are not used.
+    fn supplied_sasl(&self) -> Option<&crate::sasl::Provider> {
+        None
+    }
 
     /// Receives log lines from librdkafka.
     ///
@@ -116,24 +188,6 @@ pub trait ClientContext: Send + Sync {
         error!("librdkafka: {}: {}", error, reason);
     }
 
-    /// Generates an OAuth token from the provided configuration.
-    ///
-    /// Override with an appropriate implementation when using the `OAUTHBEARER`
-    /// SASL authentication mechanism. For this method to be called, you must
-    /// also set [`ClientContext::ENABLE_REFRESH_OAUTH_TOKEN`] to true.
-    ///
-    /// The `fmt::Display` implementation of the returned error must not
-    /// generate a message with an embedded null character.
-    ///
-    /// The default implementation always returns an error and is meant to
-    /// be overridden.
-    fn generate_oauth_token(
-        &self,
-        _oauthbearer_config: Option<&str>,
-    ) -> Result<OAuthToken, Box<dyn Error>> {
-        Err("Default implementation of generate_oauth_token must be overridden".into())
-    }
-
     // NOTE: when adding a new method, remember to add it to the
     // FutureProducerContext as well.
     // https://github.com/rust-lang/rfcs/pull/1406 will maybe help in the
@@ -157,7 +211,8 @@ impl ClientContext for DefaultClientContext {}
 /// higher level `Client` or producers and consumers.
 // TODO(benesch): this should be `pub(crate)`.
 pub struct NativeClient {
-    ptr: NativePtr<RDKafka>,
+    ptr: ManuallyDrop<NativePtr<RDKafka>>,
+    explicit_close: bool,
 }
 
 unsafe impl KafkaDrop for RDKafka {
@@ -173,8 +228,14 @@ impl NativeClient {
     /// Wraps a pointer to an RDKafka object and returns a new NativeClient.
     pub(crate) unsafe fn from_ptr(ptr: *mut RDKafka) -> NativeClient {
         NativeClient {
-            ptr: NativePtr::from_ptr(ptr).unwrap(),
+            ptr: ManuallyDrop::new(NativePtr::from_ptr(ptr).unwrap()),
+            explicit_close: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn destruction_probe(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.ptr.destruction_probe()
     }
 
     /// Returns the wrapped pointer to RDKafka.
@@ -210,6 +271,25 @@ impl<T> From<EventPollResult<T>> for Option<T> {
             EventPollResult::None | EventPollResult::EventConsumed => None,
             EventPollResult::Event(evt) => Some(evt),
         }
+    }
+}
+
+unsafe extern "C" fn native_synchronous_log<C: ClientContext>(
+    client: *const RDKafka,
+    level: i32,
+    fac: *const c_char,
+    message: *const c_char,
+) {
+    if client.is_null() || fac.is_null() || message.is_null() {
+        return;
+    }
+    let context = unsafe { rdsys::rd_kafka_opaque(client).cast::<C>().as_ref() };
+    if let Some(context) = context {
+        let fac = unsafe { CStr::from_ptr(fac) }.to_string_lossy();
+        let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            context.log(RDKafkaLogLevel::from_int(level), fac.trim(), message.trim())
+        }));
     }
 }
 
@@ -254,7 +334,29 @@ impl<C: ClientContext> Client<C> {
                 Arc::as_ptr(&context) as *mut c_void,
             )
         };
-        native_config.set("log.queue", "true")?;
+        let queue_logs = config.get("log.queue") != Some("false");
+        native_config.set("log.queue", if queue_logs { "true" } else { "false" })?;
+        if !queue_logs {
+            unsafe {
+                rdsys::rd_kafka_conf_set_log_cb(
+                    native_config.ptr(),
+                    Some(native_synchronous_log::<C>),
+                );
+            }
+        }
+        unsafe {
+            crate::sasl::install_admission::<C>(native_config.ptr());
+        }
+        if context.supplied_sasl().is_some() {
+            unsafe {
+                crate::sasl::install::<C>(native_config.ptr());
+            }
+        }
+        if context.supplied_transport().is_some() {
+            unsafe {
+                crate::transport::install::<C>(native_config.ptr());
+            }
+        }
 
         let client_ptr = unsafe {
             let native_config = ManuallyDrop::new(native_config);
@@ -271,16 +373,25 @@ impl<C: ClientContext> Client<C> {
             return Err(KafkaError::ClientCreation(err_buf.to_string()));
         }
 
-        let ret = unsafe {
-            rdsys::rd_kafka_set_log_queue(client_ptr, rdsys::rd_kafka_queue_get_main(client_ptr))
-        };
-        if ret.is_error() {
-            return Err(KafkaError::Global(ret.into()));
+        if queue_logs {
+            let ret = unsafe {
+                rdsys::rd_kafka_set_log_queue(
+                    client_ptr,
+                    rdsys::rd_kafka_queue_get_main(client_ptr),
+                )
+            };
+            if ret.is_error() {
+                return Err(KafkaError::Global(ret.into()));
+            }
         }
         unsafe { rdsys::rd_kafka_set_log_level(client_ptr, config.log_level as i32) };
 
         Ok(Client {
-            native: unsafe { NativeClient::from_ptr(client_ptr) },
+            native: unsafe {
+                let mut native = NativeClient::from_ptr(client_ptr);
+                native.explicit_close = context.supplied_transport().is_some();
+                native
+            },
             context,
         })
     }
@@ -324,12 +435,6 @@ impl<C: ClientContext> Client<C> {
                     self.handle_error_event(ev.ptr());
                     return EventPollResult::Event(ev);
                 }
-                rdsys::RD_KAFKA_EVENT_OAUTHBEARER_TOKEN_REFRESH => {
-                    if C::ENABLE_REFRESH_OAUTH_TOKEN {
-                        self.handle_oauth_refresh_event(ev.ptr());
-                    }
-                    return EventPollResult::EventConsumed;
-                }
                 _ => {
                     return EventPollResult::Event(ev);
                 }
@@ -361,79 +466,13 @@ impl<C: ClientContext> Client<C> {
 
     fn handle_error_event(&self, event: *mut RDKafkaEvent) {
         let rdkafka_err = unsafe { rdsys::rd_kafka_event_error(event) };
-        let error = KafkaError::Global(rdkafka_err.into());
+        let error = unsafe {
+            KafkaError::Global(rdkafka_err.into())
+                .with_reply(rdsys::rd_kafka_event_broker_reply(event))
+        };
         let reason =
             unsafe { CStr::from_ptr(rdsys::rd_kafka_event_error_string(event)).to_string_lossy() };
         self.context().error(error, reason.trim());
-    }
-
-    fn handle_oauth_refresh_event(&self, event: *mut RDKafkaEvent) {
-        let oauthbearer_config = unsafe { rdsys::rd_kafka_event_config_string(event) };
-        let res: Result<_, Box<dyn Error>> = (|| {
-            let oauthbearer_config = match oauthbearer_config.is_null() {
-                true => None,
-                false => unsafe { Some(util::cstr_to_owned(oauthbearer_config)) },
-            };
-            let token_info = self
-                .context()
-                .generate_oauth_token(oauthbearer_config.as_deref())?;
-            let token = CString::new(token_info.token)?;
-            let principal_name = CString::new(token_info.principal_name)?;
-            Ok((token, principal_name, token_info.lifetime_ms))
-        })();
-        match res {
-            Ok((token, principal_name, lifetime_ms)) => {
-                let mut err_buf = ErrBuf::new();
-                let code = unsafe {
-                    rdkafka_sys::rd_kafka_oauthbearer_set_token(
-                        self.native_ptr(),
-                        token.as_ptr(),
-                        lifetime_ms,
-                        principal_name.as_ptr(),
-                        ptr::null_mut(),
-                        0,
-                        err_buf.as_mut_ptr(),
-                        err_buf.capacity(),
-                    )
-                };
-                if code == RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR {
-                    debug!("successfully set refreshed OAuth token");
-                } else {
-                    debug!(
-                        "failed to set refreshed OAuth token (code {:?}): {}",
-                        code, err_buf
-                    );
-                    unsafe {
-                        rdkafka_sys::rd_kafka_oauthbearer_set_token_failure(
-                            self.native_ptr(),
-                            err_buf.as_mut_ptr(),
-                        )
-                    };
-                }
-            }
-            Err(e) => {
-                debug!("failed to refresh OAuth token: {}", e);
-                let message = match CString::new(e.to_string()) {
-                    Ok(message) => message,
-                    Err(e) => {
-                        error!(
-                            "error message generated while refreshing OAuth token has embedded null character: {}",
-                            e
-                        );
-                        CString::new(
-                            "error while refreshing OAuth token has embedded null character",
-                        )
-                        .expect("known to be a valid CString")
-                    }
-                };
-                unsafe {
-                    rdkafka_sys::rd_kafka_oauthbearer_set_token_failure(
-                        self.native_ptr(),
-                        message.as_ptr(),
-                    )
-                };
-            }
-        }
     }
 
     /// Returns the metadata information for the specified topic, or for all topics in the cluster
@@ -450,18 +489,21 @@ impl<C: ClientContext> Client<C> {
             (1, None)
         };
         trace!("Starting metadata fetch");
+        let mut native_error = ptr::null_mut();
         let ret = unsafe {
-            rdsys::rd_kafka_metadata(
+            rdsys::rd_kafka_metadata_with_error(
                 self.native_ptr(),
                 flag,
                 native_topic.map(|t| t.ptr()).unwrap_or_else(ptr::null_mut),
                 &mut metadata_ptr as *mut *const RDKafkaMetadata,
                 timeout.into().as_millis(),
+                &mut native_error,
             )
         };
         trace!("Metadata fetch completed");
+        let native_error = unsafe { RDKafkaError::from_ptr(native_error) };
         if ret.is_error() {
-            return Err(KafkaError::MetadataFetch(ret.into()));
+            return Err(KafkaError::MetadataFetch(ret.into()).with_native_error(&native_error));
         }
 
         Ok(unsafe { Metadata::from_ptr(metadata_ptr) })
@@ -477,18 +519,21 @@ impl<C: ClientContext> Client<C> {
         let mut low = -1;
         let mut high = -1;
         let topic_c = CString::new(topic.to_string())?;
+        let mut native_error = ptr::null_mut();
         let ret = unsafe {
-            rdsys::rd_kafka_query_watermark_offsets(
+            rdsys::rd_kafka_query_watermark_offsets_with_error(
                 self.native_ptr(),
                 topic_c.as_ptr(),
                 partition,
                 &mut low as *mut i64,
                 &mut high as *mut i64,
                 timeout.into().as_millis(),
+                &mut native_error,
             )
         };
+        let native_error = unsafe { RDKafkaError::from_ptr(native_error) };
         if ret.is_error() {
-            return Err(KafkaError::MetadataFetch(ret.into()));
+            return Err(KafkaError::MetadataFetch(ret.into()).with_native_error(&native_error));
         }
         Ok((low, high))
     }
@@ -534,6 +579,51 @@ impl<C: ClientContext> Client<C> {
         }
 
         Ok(unsafe { GroupList::from_ptr(group_list_ptr) })
+    }
+
+    /// Fetches group data and failed broker subrequests independently.
+    /// Invalid UTF-8 in a selected reply or subrequest peer refuses the whole call.
+    pub fn fetch_group_list_with_outcome<T: Into<Timeout>>(
+        &self,
+        group: Option<&str>,
+        timeout: T,
+    ) -> KafkaResult<GroupListOutcome> {
+        let group = group.map(CString::new).transpose()?;
+        let mut groups = ptr::null();
+        let mut error = ptr::null_mut();
+        let mut broker_errors = ptr::null_mut();
+        let mut count = 0;
+        let status = unsafe {
+            rdsys::rd_kafka_list_groups_with_error(
+                self.native_ptr(),
+                group.as_ref().map_or(ptr::null(), |g| g.as_ptr()),
+                &mut groups,
+                timeout.into().as_millis(),
+                &mut error,
+                &mut broker_errors,
+                &mut count,
+            )
+        };
+        let native_error = unsafe { RDKafkaError::from_ptr(error) };
+        let groups = (!groups.is_null()).then(|| unsafe { GroupList::from_ptr(groups) });
+        let broker_errors = unsafe { broker_request_errors(broker_errors, count) }?;
+        let error = status
+            .is_error()
+            .then(|| KafkaError::GroupListFetch(status.into()).with_native_error(&native_error));
+        if let Some(error) = &error {
+            let _ = error.broker_reply()?;
+        }
+        Ok(GroupListOutcome {
+            groups,
+            broker_errors,
+            error,
+        })
+    }
+
+    /// Copies the existing first fatal result, including its original reply.
+    pub fn fatal_error_details(&self) -> Option<RDKafkaError> {
+        let ptr = unsafe { rdsys::rd_kafka_fatal_error_copy(self.native_ptr()) };
+        (!ptr.is_null()).then(|| unsafe { RDKafkaError::from_ptr(ptr) })
     }
 
     /// Returns the first fatal error set on this client instance, or `None` if
@@ -590,14 +680,14 @@ impl<C: ClientContext> Client<C> {
     /// it was generated from.
     pub(crate) fn native_topic(&self, topic: &str) -> KafkaResult<NativeTopic> {
         let topic_c = CString::new(topic.to_string())?;
-        Ok(unsafe {
+        unsafe {
             NativeTopic::from_ptr(rdsys::rd_kafka_topic_new(
                 self.native_ptr(),
                 topic_c.as_ptr(),
                 ptr::null_mut(),
             ))
-            .unwrap()
-        })
+        }
+        .ok_or_else(|| KafkaError::Global(unsafe { rdsys::rd_kafka_last_error() }.into()))
     }
 
     /// Returns a NativeQueue from the current client. The NativeQueue shouldn't
@@ -643,22 +733,6 @@ impl NativeQueue {
     }
 }
 
-/// A generated OAuth token and its associated metadata.
-///
-/// When using the `OAUTHBEARER` SASL authentication method, this type is
-/// returned from [`ClientContext::generate_oauth_token`]. The token and
-/// principal name must not contain embedded null characters.
-///
-/// Specifying SASL extensions is not currently supported.
-pub struct OAuthToken {
-    /// The token value to set.
-    pub token: String,
-    /// The Kafka principal name associated with the token.
-    pub principal_name: String,
-    /// When the token expires, in number of milliseconds since the Unix epoch.
-    pub lifetime_ms: i64,
-}
-
 #[cfg(test)]
 mod tests {
     // Just call everything to test there no panics by default, behavior
@@ -666,6 +740,30 @@ mod tests {
 
     use super::*;
     use crate::config::ClientConfig;
+
+    #[test]
+    fn refused_topic_creation_is_a_typed_error() {
+        let config = ClientConfig::new()
+            .set("partition.population.max", "1")
+            .clone();
+        let client = Client::new(
+            &config,
+            config.create_native_config().unwrap(),
+            RDKafkaType::RD_KAFKA_PRODUCER,
+            DefaultClientContext,
+        )
+        .unwrap();
+        let first = client.native_topic("one").unwrap();
+        assert!(matches!(
+            client.native_topic("two"),
+            Err(KafkaError::Global(RDKafkaErrorCode::PartitionPopulation))
+        ));
+        assert_eq!(
+            client.fatal_error().unwrap().0,
+            RDKafkaErrorCode::PartitionPopulation
+        );
+        drop(first);
+    }
 
     #[test]
     fn test_client() {
@@ -729,5 +827,72 @@ mod tests {
 
         let result = client.sasl_set_credentials("user", "pass\0word");
         assert!(result.is_err());
+    }
+}
+
+impl Drop for NativeClient {
+    fn drop(&mut self) {
+        unsafe {
+            if self.explicit_close {
+                rdsys::rd_kafka_destroy_flags(
+                    self.ptr.ptr(),
+                    rdsys::RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE,
+                );
+            } else {
+                ManuallyDrop::drop(&mut self.ptr);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod response_text_tests {
+    use super::*;
+    #[test]
+    fn group_request_peer_refusal_keeps_its_error_after_native_array_release() {
+        for peer in [b"broker:9092\0".as_slice(), b"\0", b"\xff\0"] {
+            let peer = CStr::from_bytes_with_nul(peer).unwrap();
+            let rows = unsafe {
+                let rows = libc::calloc(
+                    1,
+                    std::mem::size_of::<rdsys::rd_kafka_group_list_broker_error_t>(),
+                ) as *mut rdsys::rd_kafka_group_list_broker_error_t;
+                assert!(!rows.is_null());
+                (*rows).broker_id = 7;
+                (*rows).api_key = 16;
+                (*rows).api_version = 0;
+                (*rows).peer = libc::strdup(peer.as_ptr());
+                (*rows).error = rdsys::rd_kafka_error_new(
+                    RDKafkaRespErr::RD_KAFKA_RESP_ERR_GROUP_AUTHORIZATION_FAILED,
+                    b"%s\0".as_ptr().cast(),
+                    b"native diagnostic\0".as_ptr().cast::<libc::c_char>(),
+                );
+                rows
+            };
+            let result = unsafe { broker_request_errors(rows, 1) };
+            if let Ok(peer) = peer.to_str() {
+                let row = result.unwrap().pop().unwrap();
+                assert_eq!(row.peer, peer);
+                assert_eq!(row.broker_id, 7);
+                assert_eq!(
+                    row.error.rdkafka_error_code(),
+                    Some(RDKafkaErrorCode::GroupAuthorizationFailed)
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert!(matches!(
+                    error,
+                    KafkaError::InvalidResponse {
+                        part: "broker_errors[].peer",
+                        ..
+                    }
+                ));
+                assert_eq!(
+                    error.rdkafka_error_code(),
+                    Some(RDKafkaErrorCode::GroupAuthorizationFailed)
+                );
+                assert!(error.broker_reply().is_err());
+            }
+        }
     }
 }

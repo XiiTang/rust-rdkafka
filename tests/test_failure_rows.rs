@@ -522,7 +522,7 @@ fn kafka_partial_offsets_survive_native_error() {
         }
         _ => panic!("unexpected API {api}"),
     });
-    let consumer: BaseConsumer = peer.config().create().unwrap();
+    let consumer: Arc<BaseConsumer> = Arc::new(peer.config().create().unwrap());
     consumer.fetch_metadata(None, WAIT).unwrap();
     let mut input = TopicPartitionList::new();
     for partition in 0..3 {
@@ -566,7 +566,11 @@ fn kafka_partial_offsets_survive_native_error() {
             .add_partition_offset("t", partition, Offset::Offset(1))
             .unwrap();
     }
-    let commit = consumer.commit_within_outcome(&committing, WAIT).unwrap();
+    let commit = consumer
+        .start_commit(&committing)
+        .unwrap()
+        .poll(WAIT)
+        .expect("the commit answered");
     assert!(commit.error.is_some());
     assert_eq!(commit.partitions.count(), 2);
     assert!(commit.partitions.elements()[..2].iter().all(|p| p

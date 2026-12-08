@@ -178,38 +178,6 @@ where
         })
     }
 
-    /// Bounds observation of a commit, retaining per-partition completion if
-    /// available. An empty poll returns a local timeout and discards this
-    /// observation queue; it does not cancel the native request. Use
-    /// [`BaseConsumer::start_commit`] to retain its eventual completion.
-    pub fn commit_within_outcome<T: Into<Timeout>>(
-        &self,
-        offsets: &TopicPartitionList,
-        timeout: T,
-    ) -> KafkaResult<CommitOutcome> {
-        let queue = self.client.new_native_queue();
-        let admission = unsafe {
-            rdsys::rd_kafka_commit_queue(
-                self.client.native_ptr(),
-                offsets.ptr(),
-                queue.ptr(),
-                None,
-                ptr::null_mut(),
-            )
-        };
-        if admission.is_error() {
-            return Err(KafkaError::ConsumerCommit(admission.into()));
-        }
-        match unsafe { NativeEvent::from_ptr(queue.poll(timeout)) } {
-            None => Ok(PartitionOutcome {
-                partitions: TopicPartitionList::new(),
-                error: Some(KafkaError::ConsumerCommit(
-                    RDKafkaErrorCode::OperationTimedOut,
-                )),
-            }),
-            Some(event) => Ok(commit_outcome(event)),
-        }
-    }
     /// Fetches committed offsets without discarding partial native results.
     pub fn committed_offsets_with_outcome<T: Into<Timeout>>(
         &self,
@@ -846,17 +814,6 @@ where
             Err(KafkaError::ConsumerCommit(error.into()))
         } else {
             Ok(())
-        }
-    }
-
-    fn commit_within<T: Into<Timeout>>(
-        &self,
-        offsets: &TopicPartitionList,
-        timeout: T,
-    ) -> KafkaResult<()> {
-        match self.commit_within_outcome(offsets, timeout)?.error {
-            Some(error) => Err(error),
-            None => Ok(()),
         }
     }
 

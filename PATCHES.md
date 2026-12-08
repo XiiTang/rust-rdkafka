@@ -1,6 +1,13 @@
 # Controlled Runtime client
 
-Base rust-rdkafka 0.39.0: `598ac4ba1f714852bdf4e5685fe10cf5a66e947c`.
+Base rust-rdkafka 0.40.0: `0dda397e` (tag `v0.40.0`). The patches were written
+on 0.39.0 (`598ac4ba`) and moved onto 0.40.0 as one squashed commit; their
+history stays reachable from `boundless`. `rdkafka-sys` keeps the native 2.12.1
+library with its 2.12.1 bindings and their open-enum conversion
+(`rdkafka-sys/src/{bindings,helpers,types}.rs` as one unit), so its version is
+`4.11.0+2.12.1`; none of 0.40's 2.16.0 bindings are taken. Upstream deleted
+`tests/test_admin.rs` in its TestContainers move; the fork's change to it only
+followed its admin result type and goes with it.
 Native librdkafka fork: `ce579d9f9cb10f555d4b2e8da3321805bac9c4fe` (2.12.1). Its runtime connect callback runs without the broker lock (Boundless #1046).
 
 `SuppliedTransport` provides bounded private TCP byte bridges and logical broker connect callbacks. It performs no Kafka parsing. Its resolver never resolves an external target; the embedding Runtime owns DNS, proxies, TLS, frozen credentials, target authorization and cancellation. Stable native broker-instance IDs distinguish a new broker from reconnection. Native codecs, compression, routing, producer/consumer groups, transactions and administration are unchanged except the documented native bounds.
@@ -29,19 +36,13 @@ forwards `authorize_sasl` and `supplied_sasl` to the wrapped context.
 Boundless runs PLAIN, both SCRAM mechanisms, OAUTHBEARER and an external
 exchange against Kafka 4.3.1 through this path.
 
-## Bounded commit
+## Bounded commit (retired)
 
-`Consumer::commit_within` commits through `rd_kafka_commit_queue` on a queue
-of its own and waits at most its timeout for the answer, failing with
-`ConsumerCommit(OperationTimedOut)` when the timeout passes first; dropping the
-queue discards a later answer. A synchronous `commit` waits with
-`RD_POLL_INFINITE`: librdkafka defers a commit while the group has no
-coordinator until `session.timeout.ms`, and retries one whose coordinator
-connection cannot be opened again for as long as that lasts (Boundless #66).
-A commit whose request was transmitted is not sent again: it ends with that
-request's error (librdkafka `0bc88f8e`).
-Test: `mocking::tests::commit_within_ends_at_its_timeout_without_a_coordinator`.
-Boundless asserts the commit and the close after it against a fake broker.
+`Consumer::commit_within` and `BaseConsumer::commit_within_outcome` were
+removed, with their mock test: Boundless commits through
+`BaseConsumer::start_commit` (below), which keeps the eventual completion
+that a bounded wait discarded. `kafka_partial_offsets_survive_native_error`
+reads its per-partition commit replies through `start_commit`.
 
 ## Supplied-transport socket admission and per-half ownership (W17b)
 
@@ -174,8 +175,9 @@ seven large-error closures in `test_low_producers`; no lint is suppressed.
 
 ### W5-D6 review correction: one conversion per native error event
 
-Upstream master `4566e560` still forwards RD_KAFKA_EVENT_ERROR twice for a
-BaseProducer: Client::poll_event calls the common handle_error_event and returns
+Upstream 0.40.0 carries the same fix (`53cebc5`, #861); the fork takes
+upstream's code. Before it, upstream master `4566e560` forwarded
+RD_KAFKA_EVENT_ERROR twice for a BaseProducer: Client::poll_event calls the common handle_error_event and returns
 the event, then BaseProducer::poll forwards it through a second handler. The
 second handler also loses the selected reply. The producer now drops the already
 forwarded error event rather than invoking the callback again; the common
@@ -271,7 +273,7 @@ assertions; this fork adds no rebalance callback or state owner.
 ## W3-D6: retained manual commit completion
 
 Upstream rust-rdkafka `598ac4ba` exposes synchronous/asynchronous commit but no
-owned per-call completion queue. The current Boundless convenience method
+owned per-call completion queue. The former Boundless convenience method
 `commit_within_outcome` submits with the existing public C
 `rd_kafka_commit_queue`, then destroys its private queue after an empty bounded
 poll. librdkafka may still hold that same deferred commit, so the eventual
@@ -282,8 +284,7 @@ ownership; no native behavior, retry policy or gitlink changes are needed.
 keeping its private queue and consumer. Empty polls retain that owner; an actual
 event is extracted once using the same owned W5-D6 extraction as the legacy
 bounded method. The queue is destroyed before its pinned consumer. Drop releases
-observation and does not cancel the native request. Legacy bounded methods keep
-their explicit discarding behavior. Native codes and selected broker replies
+observation and does not cancel the native request. Native codes and selected broker replies
 retain their existing extraction and ownership.
 
 Regression coverage: `consumer::base_consumer::pending_commit_tests` drives a

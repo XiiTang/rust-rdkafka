@@ -207,6 +207,26 @@ pub fn rd_kafka_resp_err_t_to_rdkafka_error(err: RDKafkaRespErr) -> RDKafkaError
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_SUBSCRIPTION_ID => UnknownSubscriptionId,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_TELEMETRY_TOO_LARGE => TelemetryTooLarge,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_REBOOTSTRAP_REQUIRED => RebootstrapRequired,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INCONSISTENT_TOPIC_ID => InconsistentTopicId,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_MISMATCHED_ENDPOINT_TYPE => MismatchedEndpointType,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNSUPPORTED_ENDPOINT_TYPE => UnsupportedEndpointType,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_CONTROLLER_ID => UnknownControllerId,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_REGISTRATION => InvalidRegistration,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_TRANSACTION_ABORTABLE => TransactionAbortable,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_RECORD_STATE => InvalidRecordState,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_SHARE_SESSION_NOT_FOUND => ShareSessionNotFound,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_SHARE_SESSION_EPOCH => InvalidShareSessionEpoch,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_FENCED_STATE_EPOCH => FencedStateEpoch,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_VOTER_KEY => InvalidVoterKey,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_DUPLICATE_VOTER => DuplicateVoter,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_VOTER_NOT_FOUND => VoterNotFound,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_REGULAR_EXPRESSION => InvalidRegularExpression,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_STREAMS_INVALID_TOPOLOGY => StreamsInvalidTopology,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_STREAMS_INVALID_TOPOLOGY_EPOCH => {
+            StreamsInvalidTopologyEpoch
+        }
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_STREAMS_TOPOLOGY_FENCED => StreamsTopologyFenced,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR_SHARE_SESSION_LIMIT_REACHED => ShareSessionLimitReached,
         other => UnknownCode(other.0),
     }
 }

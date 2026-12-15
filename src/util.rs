@@ -530,6 +530,7 @@ mod tests {
         let rdk_version = unsafe { rdsys::rd_kafka_version() };
         let (version_int, _) = get_rdkafka_version();
         assert_eq!(rdk_version, version_int);
+        assert_eq!(rdk_version, rdsys::RD_KAFKA_VERSION);
     }
 
     #[test]

@@ -2,13 +2,28 @@
 
 Base rust-rdkafka 0.40.0: `0dda397e` (tag `v0.40.0`). The patches were written
 on 0.39.0 (`598ac4ba`) and moved onto 0.40.0 as one squashed commit; their
-history stays reachable from `boundless`. `rdkafka-sys` keeps the native 2.12.1
-library with its 2.12.1 bindings and their open-enum conversion
-(`rdkafka-sys/src/{bindings,helpers,types}.rs` as one unit), so its version is
-`4.11.0+2.12.1`; none of 0.40's 2.16.0 bindings are taken. Upstream deleted
-`tests/test_admin.rs` in its TestContainers move; the fork's change to it only
-followed its admin result type and goes with it.
-Native librdkafka fork: `ce579d9f9cb10f555d4b2e8da3321805bac9c4fe` (2.12.1). Its runtime connect callback runs without the broker lock (Boundless #1046).
+history stays reachable from `boundless`. Upstream deleted
+`tests/test_admin.rs` in its TestContainers move. The change that followed
+the admin result type went with it.
+
+## Boundless #1797 · native 2.16.0
+
+The `rdkafka-sys` gitlink selects XiiTang/librdkafka
+`45bff3e05d8100f27641cad6be12d1d1f417e561`. Its LeaveGroup callback uses
+the client for logging even when the broker is null. The direct regression
+is in the native fork. The Rust client still reports local close completion.
+
+The sys package is `4.11.0+2.16.0`. Keep the fork's runtime hooks and
+open response-code representation. Common C struct fields match the
+0.40.0 upstream bindings. Take the new native error names in both
+conversion directions and move the end sentinel from 130 to 134. Code
+130 now means STREAMS_INVALID_TOPOLOGY. The version test compares the
+linked library to the binding constant.
+On Windows x86-64, pool run `rt-cbc34631476d4a15a78f3a04272c36f9` passed
+the build check, all 46 wrapper and sys library tests and strict Clippy
+with cmake-build, tokio, ssl-vendored, libz-static and zstd.
+
+## Runtime integration
 
 `SuppliedTransport` provides bounded private TCP byte bridges and logical broker connect callbacks. It performs no Kafka parsing. Its resolver never resolves an external target; the embedding Runtime owns DNS, proxies, TLS, frozen credentials, target authorization and cancellation. Stable native broker-instance IDs distinguish a new broker from reconnection. Native codecs, compression, routing, producer/consumer groups, transactions and administration are unchanged except the documented native bounds.
 

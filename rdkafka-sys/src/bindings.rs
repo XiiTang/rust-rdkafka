@@ -2,7 +2,7 @@
 
 use libc::{c_char, c_int, c_void, sockaddr, FILE};
 
-pub const RD_KAFKA_VERSION: i32 = 34341375;
+pub const RD_KAFKA_VERSION: i32 = 34603263;
 pub const RD_KAFKA_DEBUG_CONTEXTS : & [u8 ; 138] = b"all,generic,broker,topic,metadata,feature,queue,msg,protocol,cgrp,security,fetch,interceptor,plugin,consumer,admin,eos,mock,assignor,conf\0" ;
 pub const RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE: i32 = 8;
 pub const RD_KAFKA_OFFSET_BEGINNING: i32 = -2;
@@ -393,7 +393,39 @@ impl rd_kafka_resp_err_t {
     pub const RD_KAFKA_RESP_ERR_TELEMETRY_TOO_LARGE: rd_kafka_resp_err_t = rd_kafka_resp_err_t(118);
     pub const RD_KAFKA_RESP_ERR_REBOOTSTRAP_REQUIRED: rd_kafka_resp_err_t =
         rd_kafka_resp_err_t(129);
-    pub const RD_KAFKA_RESP_ERR_END_ALL: rd_kafka_resp_err_t = rd_kafka_resp_err_t(130);
+    pub const RD_KAFKA_RESP_ERR_INCONSISTENT_TOPIC_ID: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(103);
+    pub const RD_KAFKA_RESP_ERR_MISMATCHED_ENDPOINT_TYPE: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(114);
+    pub const RD_KAFKA_RESP_ERR_UNSUPPORTED_ENDPOINT_TYPE: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(115);
+    pub const RD_KAFKA_RESP_ERR_UNKNOWN_CONTROLLER_ID: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(116);
+    pub const RD_KAFKA_RESP_ERR_INVALID_REGISTRATION: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(119);
+    pub const RD_KAFKA_RESP_ERR_TRANSACTION_ABORTABLE: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(120);
+    pub const RD_KAFKA_RESP_ERR_INVALID_RECORD_STATE: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(121);
+    pub const RD_KAFKA_RESP_ERR_SHARE_SESSION_NOT_FOUND: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(122);
+    pub const RD_KAFKA_RESP_ERR_INVALID_SHARE_SESSION_EPOCH: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(123);
+    pub const RD_KAFKA_RESP_ERR_FENCED_STATE_EPOCH: rd_kafka_resp_err_t = rd_kafka_resp_err_t(124);
+    pub const RD_KAFKA_RESP_ERR_INVALID_VOTER_KEY: rd_kafka_resp_err_t = rd_kafka_resp_err_t(125);
+    pub const RD_KAFKA_RESP_ERR_DUPLICATE_VOTER: rd_kafka_resp_err_t = rd_kafka_resp_err_t(126);
+    pub const RD_KAFKA_RESP_ERR_VOTER_NOT_FOUND: rd_kafka_resp_err_t = rd_kafka_resp_err_t(127);
+    pub const RD_KAFKA_RESP_ERR_INVALID_REGULAR_EXPRESSION: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(128);
+    pub const RD_KAFKA_RESP_ERR_STREAMS_INVALID_TOPOLOGY: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(130);
+    pub const RD_KAFKA_RESP_ERR_STREAMS_INVALID_TOPOLOGY_EPOCH: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(131);
+    pub const RD_KAFKA_RESP_ERR_STREAMS_TOPOLOGY_FENCED: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(132);
+    pub const RD_KAFKA_RESP_ERR_SHARE_SESSION_LIMIT_REACHED: rd_kafka_resp_err_t =
+        rd_kafka_resp_err_t(133);
+    pub const RD_KAFKA_RESP_ERR_END_ALL: rd_kafka_resp_err_t = rd_kafka_resp_err_t(134);
 }
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

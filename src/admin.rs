@@ -1243,6 +1243,8 @@ pub enum ConfigSource {
     Unknown,
     /// A dynamic topic configuration.
     DynamicTopic,
+    /// A dynamic group configuration.
+    DynamicGroup,
     /// A dynamic broker configuration.
     DynamicBroker,
     /// The default dynamic broker configuration.
@@ -1339,6 +1341,7 @@ fn extract_config_source(config_source: RDKafkaConfigSource) -> KafkaResult<Conf
         RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_DYNAMIC_TOPIC_CONFIG => {
             Ok(ConfigSource::DynamicTopic)
         }
+        RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_GROUP_CONFIG => Ok(ConfigSource::DynamicGroup),
         RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_DYNAMIC_BROKER_CONFIG => {
             Ok(ConfigSource::DynamicBroker)
         }
@@ -2041,6 +2044,13 @@ impl Future for DescribeClusterFuture {
 mod tests {
     use super::*;
     use crate::mocking::MockCluster;
+
+    #[test]
+    fn test_group_config_source() {
+        let source = RDKafkaConfigSource::RD_KAFKA_CONFIG_SOURCE_GROUP_CONFIG;
+        let source = extract_config_source(source).unwrap();
+        assert_eq!(source, ConfigSource::DynamicGroup);
+    }
 
     #[test]
     fn test_uuid_display() {

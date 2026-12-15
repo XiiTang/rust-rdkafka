@@ -345,7 +345,8 @@ where
     /// The assignment is read once and each row is read from the existing
     /// partition handle; nothing is created. A partition whose handle is gone
     /// has offset `Offset::Invalid`, `UnknownPartition` as its error and no
-    /// conditions. Nothing is sent and nothing waits.
+    /// conditions. No broker request is sent. Reading the assignment can wait
+    /// for the local group thread.
     pub fn position_with_conditions(
         &self,
     ) -> KafkaResult<(TopicPartitionList, Vec<PartitionConditions>)> {

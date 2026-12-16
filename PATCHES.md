@@ -506,3 +506,9 @@ producer can query the two bounds separately. The combined native watermark
 helper can lose a failed bound (confluentinc/librdkafka#5716). The consumer
 uses the same method. Retire this extension when the common API supplies
 partition results with broker replies. Run kafka_partial_offsets_survive_native_error.
+
+## Boundless #2441 · SaslAuthenticate v2
+
+Select the native flexible codec for v2-only peers. The wrapper test
+kafka_flexible_authentication checks handshake v1, the counted token and
+both headers. Retire with upstream v2 support.

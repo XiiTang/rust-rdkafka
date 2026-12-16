@@ -85,6 +85,8 @@ impl Peer {
                                     i16v(&mut response, if version == 0 { 0 } else { 35 });
                                     let apis = [
                                         (18, 0),
+                                        (17, 1),
+                                        (36, 2),
                                         (3, 1),
                                         (10, 0),
                                         (19, 1),
@@ -107,7 +109,7 @@ impl Peer {
                                     if version == 0 {
                                         for (api, max) in apis {
                                             i16v(&mut response, api);
-                                            i16v(&mut response, 0);
+                                            i16v(&mut response, if api == 36 { 2 } else { 0 });
                                             i16v(&mut response, max);
                                         }
                                     }
@@ -878,4 +880,53 @@ fn kafka_group_list_uses_the_complete_listed_id_and_member_text() {
         assert_eq!(member.try_client_id().unwrap(), format!("client\0{name}"));
         assert_eq!(member.try_client_host().unwrap(), format!("host\0{name}"));
     }
+}
+
+#[test]
+fn kafka_flexible_authentication() {
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let observed = authenticated.clone();
+    let peer = Peer::new(move |api, version, request, out| match api {
+        17 => {
+            assert_eq!(version, 1);
+            i16v(out, 0);
+            i32v(out, 1);
+            string(out, "PLAIN");
+        }
+        36 => {
+            assert_eq!(version, 2);
+            let start = 10 + u16::from_be_bytes(request[8..10].try_into().unwrap()) as usize;
+            assert_eq!(&request[start..], b"\0\x05\0u\0p\0");
+            out.extend_from_slice(&[0, 0, 0, 0, 1]);
+            out.extend_from_slice(&0_i64.to_be_bytes());
+            out.push(0);
+            observed.store(true, Ordering::Release);
+        }
+        _ => panic!("unexpected API {api}"),
+    });
+    use rdkafka::sasl::{Error, Exchange, Provider, Step};
+    struct Plain;
+    impl Exchange for Plain {
+        fn step(&mut self, challenge: Option<&[u8]>) -> Result<Step, Error> {
+            assert!(challenge.is_none());
+            Ok(Step {
+                response: b"\0u\0p".to_vec().into(),
+                complete: true,
+            })
+        }
+    }
+    struct Auth(Provider);
+    impl rdkafka::client::ClientContext for Auth {
+        fn supplied_sasl(&self) -> Option<&Provider> {
+            Some(&self.0)
+        }
+    }
+    let admin: AdminClient<Auth> = peer
+        .config()
+        .set("security.protocol", "sasl_plaintext")
+        .set("sasl.mechanisms", "PLAIN")
+        .create_with_context(Auth(Provider(Box::new(|_| Ok(Box::new(Plain))))))
+        .unwrap();
+    admin.inner().fetch_metadata(None, WAIT).unwrap();
+    assert!(authenticated.load(Ordering::Acquire));
 }

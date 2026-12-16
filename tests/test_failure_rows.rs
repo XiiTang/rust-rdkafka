@@ -1042,7 +1042,7 @@ async fn admin_counted_configs_and_broker_defaults() {
 #[tokio::test]
 async fn admin_default_requires_an_empty_reply_name() {
     use rdkafka::admin::OwnedResourceSpecifier;
-    for (name, code) in [("\0other", 0), ("", 31)] {
+    for (name, code) in [(None, 0), (Some("\0other"), 0), (Some(""), 31)] {
         let peer = Peer::new(move |api, _, _, out| {
             assert_eq!(api, 33);
             i32v(out, 0);
@@ -1050,13 +1050,16 @@ async fn admin_default_requires_an_empty_reply_name() {
             i16v(out, code);
             i16v(out, -1);
             out.push(4);
-            string(out, name);
+            match name {
+                Some(name) => string(out, name),
+                None => i16v(out, -1),
+            }
         });
         let admin: AdminClient<DefaultClientContext> = peer.config().create().unwrap();
         let opts = AdminOptions::new().request_timeout(Some(WAIT));
         let resource = AlterConfig::new(ResourceSpecifier::BrokerDefault).set("k", "v");
         let result = admin.alter_configs(&[resource], &opts).await;
-        if name.is_empty() {
+        if name == Some("") {
             let error = result.unwrap().pop().unwrap().unwrap_err();
             assert_eq!(error.resource, OwnedResourceSpecifier::BrokerDefault);
             assert_eq!(error.error.broker_reply().unwrap().unwrap().code, 31);

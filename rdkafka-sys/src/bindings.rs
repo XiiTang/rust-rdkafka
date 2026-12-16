@@ -2615,6 +2615,13 @@ extern "C" {
     ) -> rd_kafka_resp_err_t;
 }
 extern "C" {
+    pub fn rd_kafka_NewTopic_set_config_bytes(
+        new_topic: *mut rd_kafka_NewTopic_t,
+        name: *const c_char,
+        name_len: usize,
+        value: *const c_char,
+        value_len: usize,
+    ) -> rd_kafka_resp_err_t;
     pub fn rd_kafka_NewTopic_set_config(
         new_topic: *mut rd_kafka_NewTopic_t,
         name: *const c_char,
@@ -2827,6 +2834,13 @@ extern "C" {
     );
 }
 extern "C" {
+    pub fn rd_kafka_ConfigResource_set_config_bytes(
+        config: *mut rd_kafka_ConfigResource_t,
+        name: *const c_char,
+        name_len: usize,
+        value: *const c_char,
+        value_len: usize,
+    ) -> rd_kafka_resp_err_t;
     pub fn rd_kafka_ConfigResource_set_config(
         config: *mut rd_kafka_ConfigResource_t,
         name: *const c_char,

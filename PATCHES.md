@@ -512,3 +512,12 @@ partition results with broker replies. Run kafka_partial_offsets_survive_native_
 Select the native flexible codec for v2-only peers. The wrapper test
 kafka_flexible_authentication checks handshake v1, the counted token and
 both headers. Retire with upstream v2 support.
+
+## Boundless #2440, #2451, #2439 · administrative writes
+
+CreateTopics and AlterConfigs accept counted keys and nullable values.
+Carry their lengths through copying and serialization. Route the empty
+BROKER resource as cluster defaults without converting it to broker zero.
+Keep the single named broker restriction. Remove when equivalent upstream
+interfaces are available. The wrapper test admin_counted_configs_and_broker_defaults
+captures both requests and checks the returned default resource.

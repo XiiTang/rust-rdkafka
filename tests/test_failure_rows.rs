@@ -930,3 +930,49 @@ fn kafka_flexible_authentication() {
     admin.inner().fetch_metadata(None, WAIT).unwrap();
     assert!(authenticated.load(Ordering::Acquire));
 }
+
+#[tokio::test]
+async fn admin_counted_configs_and_broker_defaults() {
+    use rdkafka::admin::OwnedResourceSpecifier;
+    let peer = Peer::new(|api, _, request, out| {
+        let start = 10 + u16::from_be_bytes(request[8..10].try_into().unwrap()) as usize;
+        let body = &request[start..];
+        match api {
+            19 => {
+                assert_eq!(
+                    &body[21..body.len() - 5],
+                    b"\0\x03a\0b\0\x03x\0y\0\x01k\xff\xff"
+                );
+                i32v(out, 1);
+                string(out, "t");
+                i16v(out, 0);
+                i16v(out, -1);
+            }
+            33 => {
+                assert_eq!(
+                    &body[4..body.len() - 1],
+                    b"\x04\0\0\0\0\0\x01\0\x03a\0b\xff\xff"
+                );
+                i32v(out, 0);
+                i32v(out, 1);
+                i16v(out, 0);
+                i16v(out, -1);
+                out.push(4);
+                string(out, "");
+            }
+            _ => panic!("unexpected API {api}"),
+        }
+    });
+    let admin: AdminClient<DefaultClientContext> = peer.config().create().unwrap();
+    let opts = AdminOptions::new().request_timeout(Some(WAIT));
+    let topic = NewTopic::new("t", 1, TopicReplication::Fixed(1))
+        .set("a\0b", "x\0y")
+        .set_nullable("k", None);
+    assert!(admin.create_topics(&[topic], &opts).await.unwrap()[0].is_ok());
+    let resource = AlterConfig::new(ResourceSpecifier::BrokerDefault).set_nullable("a\0b", None);
+    let results = admin.alter_configs(&[resource], &opts).await.unwrap();
+    assert_eq!(
+        results[0].as_ref().unwrap(),
+        &OwnedResourceSpecifier::BrokerDefault
+    );
+}

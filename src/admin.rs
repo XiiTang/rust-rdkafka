@@ -315,6 +315,10 @@ impl<C: ClientContext> AdminClient<C> {
                     CString::new(*name)?,
                     RDKafkaResourceType::RD_KAFKA_RESOURCE_GROUP,
                 ),
+                ResourceSpecifier::BrokerDefault => (
+                    CString::default(),
+                    RDKafkaResourceType::RD_KAFKA_RESOURCE_BROKER,
+                ),
                 ResourceSpecifier::Broker(id) => (
                     CString::new(format!("{}", id))?,
                     RDKafkaResourceType::RD_KAFKA_RESOURCE_BROKER,
@@ -770,7 +774,7 @@ pub struct NewTopic<'a> {
     /// The initial replication configuration.
     pub replication: TopicReplication<'a>,
     /// The initial configuration parameters for the topic.
-    pub config: Vec<(&'a str, &'a str)>,
+    pub config: Vec<(&'a str, Option<&'a str>)>,
 }
 
 impl<'a> NewTopic<'a> {
@@ -789,7 +793,12 @@ impl<'a> NewTopic<'a> {
     }
 
     /// Sets a new parameter in the initial topic configuration.
-    pub fn set(mut self, key: &'a str, value: &'a str) -> NewTopic<'a> {
+    pub fn set(self, key: &'a str, value: &'a str) -> Self {
+        self.set_nullable(key, Some(value))
+    }
+
+    /// Set a counted key and a nullable value, preserving embedded zeroes.
+    pub fn set_nullable(mut self, key: &'a str, value: Option<&'a str>) -> Self {
         self.config.push((key, value));
         self
     }
@@ -841,10 +850,14 @@ impl<'a> NewTopic<'a> {
             }
         }
         for (key, val) in &self.config {
-            let key_c = CString::new(*key)?;
-            let val_c = CString::new(*val)?;
             let res = unsafe {
-                rdsys::rd_kafka_NewTopic_set_config(topic.ptr(), key_c.as_ptr(), val_c.as_ptr())
+                rdsys::rd_kafka_NewTopic_set_config_bytes(
+                    topic.ptr(),
+                    key.as_ptr().cast(),
+                    key.len(),
+                    val.map_or(std::ptr::null(), |v| v.as_ptr().cast()),
+                    val.map_or(0, str::len),
+                )
             };
             check_rdkafka_invalid_arg(res, err_buf)?;
         }
@@ -1137,6 +1150,8 @@ pub enum ResourceSpecifier<'a> {
     Group(&'a str),
     /// A broker resource, identified by its ID.
     Broker(i32),
+    /// Cluster-wide broker defaults.
+    BrokerDefault,
 }
 
 /// A `ResourceSpecifier` that owns its data.
@@ -1148,6 +1163,8 @@ pub enum OwnedResourceSpecifier {
     Group(String),
     /// A broker resource, identified by its ID.
     Broker(i32),
+    /// Cluster-wide broker defaults.
+    BrokerDefault,
 }
 
 /// The source of a configuration entry.
@@ -1233,6 +1250,9 @@ fn extract_config_specifier(
         RDKafkaResourceType::RD_KAFKA_RESOURCE_BROKER => {
             let name = unsafe { CStr::from_ptr(rdsys::rd_kafka_ConfigResource_name(resource)) }
                 .to_string_lossy();
+            if name.is_empty() {
+                return Ok(OwnedResourceSpecifier::BrokerDefault);
+            }
             match name.parse::<i32>() {
                 Ok(id) => Ok(OwnedResourceSpecifier::Broker(id)),
                 Err(_) => Err(KafkaError::AdminOpCreation(format!(
@@ -1357,7 +1377,7 @@ pub struct AlterConfig<'a> {
     /// Identifies the resource to be altered.
     pub specifier: ResourceSpecifier<'a>,
     /// The configuration parameters to be updated.
-    pub entries: HashMap<&'a str, &'a str>,
+    pub entries: HashMap<&'a str, Option<&'a str>>,
 }
 
 impl<'a> AlterConfig<'a> {
@@ -1370,7 +1390,12 @@ impl<'a> AlterConfig<'a> {
     }
 
     /// Sets the configuration parameter named `key` to the specified `value`.
-    pub fn set(mut self, key: &'a str, value: &'a str) -> AlterConfig<'a> {
+    pub fn set(self, key: &'a str, value: &'a str) -> Self {
+        self.set_nullable(key, Some(value))
+    }
+
+    /// Set a counted key and a nullable value, preserving embedded zeroes.
+    pub fn set_nullable(mut self, key: &'a str, value: Option<&'a str>) -> Self {
         self.entries.insert(key, value);
         self
     }
@@ -1385,6 +1410,10 @@ impl<'a> AlterConfig<'a> {
                 CString::new(name)?,
                 RDKafkaResourceType::RD_KAFKA_RESOURCE_GROUP,
             ),
+            ResourceSpecifier::BrokerDefault => (
+                CString::default(),
+                RDKafkaResourceType::RD_KAFKA_RESOURCE_BROKER,
+            ),
             ResourceSpecifier::Broker(id) => (
                 CString::new(format!("{}", id))?,
                 RDKafkaResourceType::RD_KAFKA_RESOURCE_BROKER,
@@ -1397,13 +1426,13 @@ impl<'a> AlterConfig<'a> {
                 .unwrap()
         };
         for (key, val) in &self.entries {
-            let key_c = CString::new(*key)?;
-            let val_c = CString::new(*val)?;
             let res = unsafe {
-                rdsys::rd_kafka_ConfigResource_set_config(
+                rdsys::rd_kafka_ConfigResource_set_config_bytes(
                     config.ptr(),
-                    key_c.as_ptr(),
-                    val_c.as_ptr(),
+                    key.as_ptr().cast(),
+                    key.len(),
+                    val.map_or(std::ptr::null(), |v| v.as_ptr().cast()),
+                    val.map_or(0, str::len),
                 )
             };
             check_rdkafka_invalid_arg(res, err_buf)?;

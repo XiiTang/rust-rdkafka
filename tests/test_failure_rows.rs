@@ -50,6 +50,13 @@ impl Peer {
         brokers: Option<Brokers>,
         handler: impl Fn(i16, i16, &[u8], &mut Vec<u8>) + Send + Sync + 'static,
     ) -> Self {
+        Self::with_transaction_version(brokers, None, handler)
+    }
+    fn with_transaction_version(
+        brokers: Option<Brokers>,
+        txn: Option<i16>,
+        handler: impl Fn(i16, i16, &[u8], &mut Vec<u8>) + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let address = format!("127.0.0.1:{port}");
@@ -83,12 +90,12 @@ impl Peer {
                             match api {
                                 18 => {
                                     i16v(&mut response, if version == 0 { 0 } else { 35 });
-                                    let apis = [
+                                    let mut apis = vec![
                                         (18, 0),
                                         (17, 1),
                                         (36, 2),
                                         (3, 1),
-                                        (10, 0),
+                                        (10, i16::from(txn.is_some())),
                                         (19, 1),
                                         (20, 0),
                                         (37, 0),
@@ -102,6 +109,21 @@ impl Peer {
                                         (16, 0),
                                         (15, 0),
                                     ];
+                                    if let Some(max) = txn {
+                                        apis.extend([
+                                            (0, 3),
+                                            (1, 0),
+                                            (11, 0),
+                                            (12, 0),
+                                            (13, 0),
+                                            (14, 0),
+                                            (22, 0),
+                                            (24, 0),
+                                            (25, 0),
+                                            (26, 0),
+                                            (28, max),
+                                        ]);
+                                    }
                                     i32v(
                                         &mut response,
                                         if version == 0 { apis.len() as i32 } else { 0 },
@@ -146,7 +168,13 @@ impl Peer {
                                     }
                                 }
                                 10 => {
+                                    if version == 1 {
+                                        i32v(&mut response, 0);
+                                    }
                                     i16v(&mut response, 0);
+                                    if version == 1 {
+                                        i16v(&mut response, -1);
+                                    }
                                     i32v(&mut response, 1);
                                     string(&mut response, "127.0.0.1");
                                     i32v(&mut response, i32::from(port));
@@ -975,4 +1003,128 @@ async fn admin_counted_configs_and_broker_defaults() {
         results[0].as_ref().unwrap(),
         &OwnedResourceSpecifier::BrokerDefault
     );
+}
+
+#[test]
+fn joined_offsets_require_txn_offset_commit_v3() {
+    use rdkafka::producer::{BaseProducer, Producer};
+    for max in [2, 3] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let requests = seen.clone();
+        let peer = Peer::with_transaction_version(
+            None,
+            Some(max),
+            move |api, version, req, out| match api {
+                11 => {
+                    i16v(out, 0);
+                    i32v(out, 5);
+                    string(out, "range");
+                    string(out, "leader");
+                    string(out, "member");
+                    i32v(out, 0);
+                }
+                14 => {
+                    let mut assignment = Vec::new();
+                    i16v(&mut assignment, 0);
+                    i32v(&mut assignment, 1);
+                    string(&mut assignment, "t");
+                    i32v(&mut assignment, 1);
+                    i32v(&mut assignment, 0);
+                    i32v(&mut assignment, 0);
+                    i16v(out, 0);
+                    i32v(out, assignment.len() as i32);
+                    out.extend(assignment);
+                }
+                12 | 13 => i16v(out, 0),
+                9 => {
+                    i32v(out, 1);
+                    string(out, "t");
+                    i32v(out, 1);
+                    i32v(out, 0);
+                    i64v(out, 0);
+                    i16v(out, -1);
+                    i16v(out, 0);
+                    i16v(out, 0);
+                }
+                1 => {
+                    i32v(out, 1);
+                    string(out, "t");
+                    i32v(out, 1);
+                    i32v(out, 0);
+                    i16v(out, 0);
+                    i64v(out, 0);
+                    i32v(out, 0);
+                }
+                22 => {
+                    i32v(out, 0);
+                    i16v(out, 0);
+                    i64v(out, 7);
+                    i16v(out, 0);
+                }
+                25 | 26 => {
+                    requests.lock().unwrap().push(api);
+                    i32v(out, 0);
+                    i16v(out, 0);
+                }
+                28 => {
+                    requests.lock().unwrap().push(api);
+                    assert_eq!(version, 3);
+                    let start = 10 + u16::from_be_bytes(req[8..10].try_into().unwrap()) as usize;
+                    let body = &req[start..];
+                    assert!(body.starts_with(b"\0\x03tx\x02g"));
+                    assert_eq!(&body[16..28], b"\0\0\0\x05\x07member\0");
+                    out.push(0);
+                    i32v(out, 0);
+                    out.extend_from_slice(b"\x02\x02t\x02");
+                    i32v(out, 0);
+                    i16v(out, 0);
+                    out.extend([0, 0, 0]);
+                }
+                _ => panic!("unexpected api {api}"),
+            },
+        );
+        let consumer: BaseConsumer = peer
+            .config()
+            .set("partition.assignment.strategy", "range")
+            .create()
+            .unwrap();
+        consumer.subscribe(&["t"]).unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        while consumer.assignment().unwrap().count() == 0 {
+            assert!(std::time::Instant::now() < deadline);
+            consumer.poll(Duration::from_millis(50));
+        }
+        let producer: BaseProducer = peer
+            .config()
+            .set("transactional.id", "tx")
+            .create()
+            .unwrap();
+        producer.init_transactions(WAIT).unwrap();
+        producer.begin_transaction().unwrap();
+        let mut offsets = TopicPartitionList::new();
+        offsets
+            .add_partition_offset("t", 0, Offset::Offset(1))
+            .unwrap();
+        let result = producer.send_offsets_to_transaction(
+            &offsets,
+            &consumer.group_metadata().unwrap(),
+            WAIT,
+        );
+        if max == 2 {
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.rdkafka_error_code(),
+                Some(RDKafkaErrorCode::UnsupportedFeature)
+            );
+            assert!(
+                matches!(err,rdkafka::error::KafkaError::Transaction(ref e) if e.txn_requires_abort())
+            );
+            producer.abort_transaction(WAIT).unwrap();
+            assert_eq!(*seen.lock().unwrap(), [25, 26]);
+        } else {
+            result.unwrap();
+            producer.commit_transaction(WAIT).unwrap();
+            assert_eq!(*seen.lock().unwrap(), [25, 28, 26]);
+        }
+    }
 }

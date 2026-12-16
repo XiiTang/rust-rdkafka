@@ -849,6 +849,40 @@ fn kafka_group_list_keeps_each_broker_error() {
 }
 
 #[test]
+fn kafka_group_list_rejects_null_id_before_describe() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let peer = Peer::new(move |api, _, _, out| {
+        requests.lock().unwrap().push(api);
+        if api == 16 {
+            i16v(out, 0);
+            i32v(out, 2);
+            string(out, "valid");
+            string(out, "consumer");
+            i16v(out, -1);
+            string(out, "consumer");
+        } else {
+            i32v(out, 0);
+        }
+    });
+    let consumer: BaseConsumer = peer.config().create().unwrap();
+    consumer.fetch_metadata(None, WAIT).unwrap();
+    let result = consumer
+        .client()
+        .fetch_group_list_with_outcome(None, WAIT)
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [16]);
+    assert_eq!(result.broker_errors.len(), 1);
+    let error = &result.broker_errors[0];
+    assert_eq!(error.peer, peer.address);
+    assert_eq!(error.api_key, 16);
+    assert_eq!(
+        error.error.rdkafka_error_code(),
+        Some(RDKafkaErrorCode::BadMessage)
+    );
+}
+
+#[test]
 fn kafka_group_list_uses_the_complete_listed_id_and_member_text() {
     let peer = Peer::new(|api, version, request, out| {
         assert_eq!(version, 0);
@@ -1003,6 +1037,36 @@ async fn admin_counted_configs_and_broker_defaults() {
         results[0].as_ref().unwrap(),
         &OwnedResourceSpecifier::BrokerDefault
     );
+}
+
+#[tokio::test]
+async fn admin_default_requires_an_empty_reply_name() {
+    use rdkafka::admin::OwnedResourceSpecifier;
+    for (name, code) in [("\0other", 0), ("", 31)] {
+        let peer = Peer::new(move |api, _, _, out| {
+            assert_eq!(api, 33);
+            i32v(out, 0);
+            i32v(out, 1);
+            i16v(out, code);
+            i16v(out, -1);
+            out.push(4);
+            string(out, name);
+        });
+        let admin: AdminClient<DefaultClientContext> = peer.config().create().unwrap();
+        let opts = AdminOptions::new().request_timeout(Some(WAIT));
+        let resource = AlterConfig::new(ResourceSpecifier::BrokerDefault).set("k", "v");
+        let result = admin.alter_configs(&[resource], &opts).await;
+        if name.is_empty() {
+            let error = result.unwrap().pop().unwrap().unwrap_err();
+            assert_eq!(error.resource, OwnedResourceSpecifier::BrokerDefault);
+            assert_eq!(error.error.broker_reply().unwrap().unwrap().code, 31);
+        } else {
+            assert_eq!(
+                result.unwrap_err().rdkafka_error_code(),
+                Some(RDKafkaErrorCode::BadMessage)
+            );
+        }
+    }
 }
 
 #[test]

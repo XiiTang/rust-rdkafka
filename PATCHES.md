@@ -498,3 +498,11 @@ Other error, retry and timeout handling is unchanged.
 The wrapper's kafka_group_list_uses_the_complete_listed_id_and_member_text
 captures both requested IDs and checks distinct member suffixes.
 group_and_member_text_are_fallible checks full UTF-8 fields.
+
+## Boundless #2268 · ListOffsets on the common client
+
+Expose the existing counted partition outcome on Client so an admin or
+producer can query the two bounds separately. The combined native watermark
+helper can lose a failed bound (confluentinc/librdkafka#5716). The consumer
+uses the same method. Retire this extension when the common API supplies
+partition results with broker replies. Run kafka_partial_offsets_survive_native_error.

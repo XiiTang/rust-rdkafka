@@ -509,6 +509,30 @@ impl<C: ClientContext> Client<C> {
         Ok(unsafe { Metadata::from_ptr(metadata_ptr) })
     }
 
+    /// Fetches offsets for timestamps without returning unanswered timestamps as offsets.
+    pub fn offsets_for_times_with_outcome<T: Into<Timeout>>(
+        &self,
+        timestamps: crate::TopicPartitionList,
+        timeout: T,
+    ) -> crate::consumer::PartitionOutcome {
+        let mut native = ptr::null_mut();
+        let status = unsafe {
+            rdsys::rd_kafka_offsets_for_times_with_error(
+                self.native_ptr(),
+                timestamps.ptr(),
+                timeout.into().as_millis(),
+                &mut native,
+            )
+        };
+        let native = unsafe { crate::error::RDKafkaError::from_ptr(native) };
+        crate::consumer::PartitionOutcome {
+            partitions: timestamps,
+            error: status
+                .is_error()
+                .then(|| KafkaError::MetadataFetch(status.into()).with_native_error(&native)),
+        }
+    }
+
     /// Returns high and low watermark for the specified topic and partition.
     pub fn fetch_watermarks<T: Into<Timeout>>(
         &self,

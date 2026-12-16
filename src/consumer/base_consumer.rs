@@ -201,30 +201,6 @@ where
                 .then(|| KafkaError::MetadataFetch(status.into()).with_native_error(&native)),
         }
     }
-    /// Fetches offsets for timestamps without returning unanswered timestamps as offsets.
-    pub fn offsets_for_times_with_outcome<T: Into<Timeout>>(
-        &self,
-        timestamps: TopicPartitionList,
-        timeout: T,
-    ) -> PartitionOutcome {
-        let mut native = ptr::null_mut();
-        let status = unsafe {
-            rdsys::rd_kafka_offsets_for_times_with_error(
-                self.client.native_ptr(),
-                timestamps.ptr(),
-                timeout.into().as_millis(),
-                &mut native,
-            )
-        };
-        let native = unsafe { crate::error::RDKafkaError::from_ptr(native) };
-        PartitionOutcome {
-            partitions: timestamps,
-            error: status
-                .is_error()
-                .then(|| KafkaError::MetadataFetch(status.into()).with_native_error(&native)),
-        }
-    }
-
     /// Subscribes like [`Consumer::subscribe`] but keeps librdkafka's
     /// refusal code: a refused subscription, such as a repeated topic or an
     /// invalid pattern (`_INVALID_ARG`), is `KafkaError::Global(code)`.
@@ -946,7 +922,9 @@ where
         timestamps: TopicPartitionList,
         timeout: T,
     ) -> KafkaResult<TopicPartitionList> {
-        let outcome = self.offsets_for_times_with_outcome(timestamps, timeout);
+        let outcome = self
+            .client
+            .offsets_for_times_with_outcome(timestamps, timeout);
         match outcome.error {
             Some(error) => Err(error),
             None => Ok(outcome.partitions),

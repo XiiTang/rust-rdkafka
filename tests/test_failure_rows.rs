@@ -492,7 +492,7 @@ fn kafka_partial_offsets_survive_native_error() {
             i32v(out, 1);
             string(out, "t");
             i32v(out, 2);
-            for (part, offset, code) in [(0, 41, 0), (1, -1001, 29)] {
+            for (part, offset, code) in [(0, 41, 0), (1, -1, 29)] {
                 i32v(out, part);
                 i64v(out, offset);
                 i16v(out, -1);
@@ -504,7 +504,7 @@ fn kafka_partial_offsets_survive_native_error() {
             i32v(out, 1);
             string(out, "t");
             i32v(out, 2);
-            for (part, offset, code) in [(0, 41, 0), (1, -1001, 29)] {
+            for (part, offset, code) in [(0, 41, 0), (1, -1, 29)] {
                 i32v(out, part);
                 i16v(out, code);
                 i64v(out, 123);
@@ -522,7 +522,12 @@ fn kafka_partial_offsets_survive_native_error() {
         }
         _ => panic!("unexpected API {api}"),
     });
-    let consumer: Arc<BaseConsumer> = Arc::new(peer.config().create().unwrap());
+    let consumer: Arc<BaseConsumer> = Arc::new(
+        peer.config()
+            .set("isolation.level", "read_uncommitted")
+            .create()
+            .unwrap(),
+    );
     consumer.fetch_metadata(None, WAIT).unwrap();
     let mut input = TopicPartitionList::new();
     for partition in 0..3 {
@@ -544,7 +549,9 @@ fn kafka_partial_offsets_survive_native_error() {
             .code,
         29
     );
-    let offsets = consumer.offsets_for_times_with_outcome(input.clone(), WAIT);
+    let offsets = consumer
+        .client()
+        .offsets_for_times_with_outcome(input.clone(), WAIT);
     assert!(offsets.error.is_some());
     assert_eq!(
         offsets.partitions.elements()[0].offset(),

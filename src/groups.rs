@@ -15,44 +15,41 @@ pub struct GroupMemberInfo(RDKafkaGroupMemberInfo);
 impl GroupMemberInfo {
     /// Returns `client_host` without panicking on invalid UTF-8 from the broker.
     pub fn try_client_host(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.client_host).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.client_host.cast::<u8>(), self.0.client_host_len)
+        })
     }
 
     /// Returns `client_id` without panicking on invalid UTF-8 from the broker.
     pub fn try_client_id(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.client_id).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.client_id.cast::<u8>(), self.0.client_id_len)
+        })
     }
 
     /// Returns `id` without panicking on invalid UTF-8 from the broker.
     pub fn try_id(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.member_id).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.member_id.cast::<u8>(), self.0.member_id_len)
+        })
     }
 
     /// Returns the ID of the member.
     pub fn id(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.member_id)
-                .to_str()
-                .expect("Member id is not a valid UTF-8 string")
-        }
+        self.try_id()
+            .expect("Member id is not a valid UTF-8 string")
     }
 
     /// Returns the client ID of the member.
     pub fn client_id(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.client_id)
-                .to_str()
-                .expect("Client id is not a valid UTF-8 string")
-        }
+        self.try_client_id()
+            .expect("Client id is not a valid UTF-8 string")
     }
 
     /// Return the client host of the member.
     pub fn client_host(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.client_host)
-                .to_str()
-                .expect("Member host is not a valid UTF-8 string")
-        }
+        self.try_client_host()
+            .expect("Member host is not a valid UTF-8 string")
     }
 
     /// Return the metadata of the member.
@@ -112,22 +109,30 @@ impl GroupInfo {
 
     /// Returns `protocol_type` without panicking on invalid UTF-8 from the broker.
     pub fn try_protocol_type(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.protocol_type).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.protocol_type.cast::<u8>(), self.0.protocol_type_len)
+        })
     }
 
     /// Returns `protocol` without panicking on invalid UTF-8 from the broker.
     pub fn try_protocol(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.protocol).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.protocol.cast::<u8>(), self.0.protocol_len)
+        })
     }
 
     /// Returns `state` without panicking on invalid UTF-8 from the broker.
     pub fn try_state(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.state).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.state.cast::<u8>(), self.0.state_len)
+        })
     }
 
     /// Returns `name` without panicking on invalid UTF-8 from the broker.
     pub fn try_name(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.group).to_str() }
+        std::str::from_utf8(unsafe {
+            slice::from_raw_parts(self.0.group.cast::<u8>(), self.0.group_len)
+        })
     }
 
     /// Returns the group's actual native error independently of provenance.
@@ -160,11 +165,8 @@ impl GroupInfo {
 
     /// Returns the name of the group.
     pub fn name(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.group)
-                .to_str()
-                .expect("Group name is not a valid UTF-8 string")
-        }
+        self.try_name()
+            .expect("Group name is not a valid UTF-8 string")
     }
 
     /// Returns the members of the group.
@@ -182,29 +184,19 @@ impl GroupInfo {
 
     /// Returns the state of the group.
     pub fn state(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.state)
-                .to_str()
-                .expect("State is not a valid UTF-8 string")
-        }
+        self.try_state().expect("State is not a valid UTF-8 string")
     }
 
     /// Returns the protocol of the group.
     pub fn protocol(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.protocol)
-                .to_str()
-                .expect("Protocol name is not a valid UTF-8 string")
-        }
+        self.try_protocol()
+            .expect("Protocol name is not a valid UTF-8 string")
     }
 
     /// Returns the protocol type of the group.
     pub fn protocol_type(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.protocol_type)
-                .to_str()
-                .expect("Protocol type is not a valid UTF-8 string")
-        }
+        self.try_protocol_type()
+            .expect("Protocol type is not a valid UTF-8 string")
     }
 }
 
@@ -248,14 +240,25 @@ mod response_text_tests {
     use super::*;
     #[test]
     fn group_and_member_text_are_fallible() {
-        for bytes in [b"valid\0".as_slice(), b"\0", b"\xff\0", b"a\0b\0"] {
+        for bytes in [
+            b"valid\0".as_slice(),
+            b"\0",
+            b"\xff\0",
+            b"a\0b\0",
+            b"a\0\xff\0",
+        ] {
             let text = CStr::from_bytes_until_nul(bytes).unwrap();
-            let expected = text.to_str();
+            let len = bytes.len() - 1;
+            let expected = std::str::from_utf8(&bytes[..len]);
             let mut group: RDKafkaGroupInfo = unsafe { std::mem::zeroed() };
-            group.group = text.as_ptr() as *mut _;
-            group.state = text.as_ptr() as *mut _;
-            group.protocol = text.as_ptr() as *mut _;
-            group.protocol_type = text.as_ptr() as *mut _;
+            group.group = bytes.as_ptr() as *mut _;
+            group.group_len = len;
+            group.state = bytes.as_ptr() as *mut _;
+            group.state_len = len;
+            group.protocol = bytes.as_ptr() as *mut _;
+            group.protocol_len = len;
+            group.protocol_type = bytes.as_ptr() as *mut _;
+            group.protocol_type_len = len;
             group.broker.host = text.as_ptr() as *mut _;
             group.broker.id = 7;
             group.broker.port = 9092;
@@ -266,12 +269,15 @@ mod response_text_tests {
             assert_eq!(group.try_protocol_type(), expected);
             assert_eq!(
                 group.try_broker().map(|b| (b.id, b.host, b.port)),
-                expected.map(|s| (7, s.to_owned(), 9092))
+                text.to_str().map(|s| (7, s.to_owned(), 9092))
             );
             let mut member: RDKafkaGroupMemberInfo = unsafe { std::mem::zeroed() };
-            member.member_id = text.as_ptr() as *mut _;
-            member.client_id = text.as_ptr() as *mut _;
-            member.client_host = text.as_ptr() as *mut _;
+            member.member_id = bytes.as_ptr() as *mut _;
+            member.member_id_len = len;
+            member.client_id = bytes.as_ptr() as *mut _;
+            member.client_id_len = len;
+            member.client_host = bytes.as_ptr() as *mut _;
+            member.client_host_len = len;
             let member = GroupMemberInfo(member);
             assert_eq!(member.try_id(), expected);
             assert_eq!(member.try_client_id(), expected);

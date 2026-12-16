@@ -810,3 +810,65 @@ fn kafka_group_list_keeps_each_broker_error() {
         assert_eq!(error.error.broker_reply().unwrap().unwrap().broker_id, id);
     }
 }
+
+#[test]
+fn kafka_group_list_uses_the_complete_listed_id_and_member_text() {
+    let peer = Peer::new(|api, version, request, out| {
+        assert_eq!(version, 0);
+        let names = ["east", "east\0one"];
+        match api {
+            16 => {
+                i16v(out, 0);
+                i32v(out, 2);
+                for name in names {
+                    string(out, name);
+                    string(out, "consumer");
+                }
+            }
+            15 => {
+                let client_len = u16::from_be_bytes(request[8..10].try_into().unwrap());
+                let mut body = &request[10 + usize::from(client_len)..];
+                assert_eq!(&body[..4], &2i32.to_be_bytes());
+                body = &body[4..];
+                let mut targets = Vec::new();
+                for _ in 0..2 {
+                    let n = u16::from_be_bytes(body[..2].try_into().unwrap()) as usize;
+                    targets.push(std::str::from_utf8(&body[2..2 + n]).unwrap());
+                    body = &body[2 + n..];
+                }
+                targets.sort_unstable();
+                assert_eq!(targets, names);
+                i32v(out, 2);
+                for name in names {
+                    i16v(out, 0);
+                    for text in [name, "Stable", "consumer", "range"] {
+                        string(out, text);
+                    }
+                    i32v(out, 1);
+                    for prefix in ["member", "client", "host"] {
+                        string(out, &format!("{prefix}\0{name}"));
+                    }
+                    i32v(out, 0);
+                    i32v(out, 0);
+                }
+            }
+            _ => panic!("unexpected API {api}"),
+        }
+    });
+    let consumer: BaseConsumer = peer.config().create().unwrap();
+    consumer.fetch_metadata(None, WAIT).unwrap();
+    let result = consumer
+        .client()
+        .fetch_group_list_with_outcome(None, WAIT)
+        .unwrap();
+    assert!(result.error.is_none() && result.broker_errors.is_empty());
+    let groups = result.groups.unwrap();
+    assert_eq!(groups.groups().len(), 2);
+    for (group, name) in groups.groups().iter().zip(["east", "east\0one"]) {
+        assert_eq!(group.try_name().unwrap(), name);
+        let member = &group.members()[0];
+        assert_eq!(member.try_id().unwrap(), format!("member\0{name}"));
+        assert_eq!(member.try_client_id().unwrap(), format!("client\0{name}"));
+        assert_eq!(member.try_client_host().unwrap(), format!("host\0{name}"));
+    }
+}

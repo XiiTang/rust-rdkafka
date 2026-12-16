@@ -483,3 +483,18 @@ an instance-termination result exposes the original name, code and detail.
 The ordinary upstream Seek shapes retain their existing behavior.
 Boundless's native partial-Seek fixture observes the actual C timeout and
 the Program's per-partition result and overall code.
+
+## Boundless #2096 · counted group text
+
+[Upstream #5717](https://github.com/confluentinc/librdkafka/issues/5717)
+reports truncated client IDs. In addition, the ListGroups follow-up can ask
+DescribeGroups for a different group when the listed ID contains NUL.
+Boundless Kafka list_groups in operations.rs needs the original identity and
+complete member text. Carry the listed slices through request construction
+and retain byte lengths for group and member strings through Rust decoding.
+A null listed ID fails that broker's result before targeting another group.
+Other error, retry and timeout handling is unchanged.
+
+The wrapper's kafka_group_list_uses_the_complete_listed_id_and_member_text
+captures both requested IDs and checks distinct member suffixes.
+group_and_member_text_are_fallible checks full UTF-8 fields.

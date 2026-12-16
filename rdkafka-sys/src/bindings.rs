@@ -1825,6 +1825,9 @@ pub struct rd_kafka_group_member_info {
     pub member_metadata_size: c_int,
     pub member_assignment: *mut c_void,
     pub member_assignment_size: c_int,
+    pub member_id_len: usize,
+    pub client_id_len: usize,
+    pub client_host_len: usize,
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -1856,6 +1859,10 @@ pub struct rd_kafka_group_info {
     pub protocol: *mut c_char,
     pub members: *mut rd_kafka_group_member_info,
     pub member_cnt: c_int,
+    pub group_len: usize,
+    pub state_len: usize,
+    pub protocol_len: usize,
+    pub protocol_type_len: usize,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

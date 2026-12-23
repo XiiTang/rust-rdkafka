@@ -570,3 +570,12 @@ the record of the runtime Metadata and record header bounds. No Rust source,
 binding or version changes. Set `message.send.max.retries` to at most
 2147483646. See the librdkafka fork's `PATCHES.md` for the bound, the
 regressions and when to retire the patch.
+
+## Boundless #2823 · Consumer assignment Metadata
+
+The native gitlink takes the pending assignment fix in librdkafka
+`8ef745f16`. The consumer protocol needs partial Metadata by topic ID before
+it can create handles for pattern matches. Boundless enables bounded cache
+retention in src/protocols/kafka/profile.rs. No Rust source, binding, feature
+or version changes. See the native PATCHES.md for the lifetime, tests and
+retirement condition.

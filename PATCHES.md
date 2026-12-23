@@ -559,3 +559,14 @@ the token, lifetime and tags. Retry and timeout handling is unchanged.
 
 kafka_group_list_rejects_null_id_before_describe verifies that a null ID
 in ListGroups returns the broker's parse error and sends no DescribeGroups.
+
+## Boundless #2797 · retry wait after many retries
+
+The native gitlink moves to `fae3cf40`, which carries the unreleased upstream
+correction 74c584019d53aa477f4229a859f8940c14505bf8
+([#5656](https://github.com/confluentinc/librdkafka/pull/5656)). A message's
+retry wait no longer overflows after many retries. The gitlink also takes in
+the record of the runtime Metadata and record header bounds. No Rust source,
+binding or version changes. Set `message.send.max.retries` to at most
+2147483646. See the librdkafka fork's `PATCHES.md` for the bound, the
+regressions and when to retire the patch.

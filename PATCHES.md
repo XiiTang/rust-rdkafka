@@ -579,3 +579,10 @@ it can create handles for pattern matches. Boundless enables bounded cache
 retention in src/protocols/kafka/profile.rs. No Rust source, binding, feature
 or version changes. See the native PATCHES.md for the lifetime, tests and
 retirement condition.
+
+## Boundless #2860 · Consumer rejoin reason
+
+The native gitlink takes librdkafka 69e56fd8d. Consumer unassignment in
+Boundless src/protocols/kafka/runtime.rs can otherwise end the process
+on a Windows runtime check. No Rust code, features or bindings change.
+See the native PATCHES.md for the cgrp regression and retirement condition.

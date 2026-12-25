@@ -104,18 +104,20 @@ impl fmt::Debug for MetadataPartition {
 pub struct MetadataTopic(RDKafkaMetadataTopic);
 
 impl MetadataTopic {
-    /// Returns `name` without panicking on invalid UTF-8 from the broker.
-    pub fn try_name(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(self.0.topic).to_str() }
+    /// Returns `name` without panicking on invalid UTF-8 from the broker, or
+    /// `None` if the broker sent the topic without a name.
+    pub fn try_name(&self) -> Result<Option<&str>, std::str::Utf8Error> {
+        if self.0.topic.is_null() {
+            return Ok(None);
+        }
+        unsafe { CStr::from_ptr(self.0.topic).to_str().map(Some) }
     }
 
     /// Returns the name of the topic.
     pub fn name(&self) -> &str {
-        unsafe {
-            CStr::from_ptr(self.0.topic)
-                .to_str()
-                .expect("Topic name is not a valid UTF-8 string")
-        }
+        self.try_name()
+            .expect("Topic name is not a valid UTF-8 string")
+            .expect("Topic has no name")
     }
 
     /// Returns the partition metadata information for all the partitions.
@@ -258,12 +260,18 @@ mod response_text_tests {
             assert_eq!(MetadataBroker(broker).try_host(), expected);
             let mut topic: RDKafkaMetadataTopic = unsafe { std::mem::zeroed() };
             topic.topic = text.as_ptr() as *mut _;
-            assert_eq!(MetadataTopic(topic).try_name(), expected);
+            assert_eq!(MetadataTopic(topic).try_name(), expected.map(Some));
             let mut metadata: RDKafkaMetadata = unsafe { std::mem::zeroed() };
             metadata.orig_broker_name = text.as_ptr() as *mut _;
             // This borrowed test struct is Rust-owned, not allocated by the C API.
             let metadata = std::mem::ManuallyDrop::new(unsafe { Metadata::from_ptr(&metadata) });
             assert_eq!(metadata.try_orig_broker_name(), expected);
         }
+    }
+
+    #[test]
+    fn a_topic_without_a_name_reads_as_none() {
+        let topic: RDKafkaMetadataTopic = unsafe { std::mem::zeroed() };
+        assert_eq!(MetadataTopic(topic).try_name(), Ok(None));
     }
 }

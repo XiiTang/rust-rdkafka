@@ -586,3 +586,18 @@ The native gitlink takes librdkafka 69e56fd8d. Consumer unassignment in
 Boundless src/protocols/kafka/runtime.rs can otherwise end the process
 on a Windows runtime check. No Rust code, features or bindings change.
 See the native PATCHES.md for the cgrp regression and retirement condition.
+
+## Boundless #3207, #3499, #3515, #3520 · broker reply fields
+
+The native gitlink takes librdkafka 833c28876, which checks a Metadata row's
+name, a heartbeat's member ID length, a leader change's partition number and
+a listed partition's position. See the native PATCHES.md for each reason,
+regression and retirement condition.
+
+MetadataTopic::try_name returns Ok(None) for a topic the broker sent without
+a name. Upstream's name() reads the pointer unchecked. Boundless
+src/protocols/kafka/operations.rs reads every row of a Metadata reply and
+reports a missing name as an invalid response.
+a_topic_without_a_name_reads_as_none covers the conversion and
+Boundless a_metadata_row_without_a_name_is_an_invalid_response covers the
+reply. Retire with try_name.

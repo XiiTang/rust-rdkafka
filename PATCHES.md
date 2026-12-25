@@ -627,8 +627,9 @@ No native gitlink or binding changes are needed.
 
 ## Boundless #2830 · committed offset query after a coordinator error
 
-The native gitlink takes librdkafka 8ccf91c02. An assignment in Boundless
+The native gitlink takes librdkafka 89c5d7d24. An assignment in Boundless
 src/protocols/kafka/runtime.rs that starts at the committed offset could
-otherwise wait forever after NOT_COORDINATOR. No Rust code, features or
+otherwise wait forever after NOT_COORDINATOR, or start at the offset fetched
+for a former assignment of the same partition. No Rust code, features or
 bindings change. See the native PATCHES.md for the behavior, the 0199
 regression and the retirement condition.

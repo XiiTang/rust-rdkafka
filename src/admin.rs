@@ -5,7 +5,7 @@
 //! [`AdminClient`]: struct.AdminClient.html
 
 use std::collections::HashMap;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -22,7 +22,7 @@ use futures_util::ready;
 use rdkafka_sys as rdsys;
 use rdkafka_sys::types::*;
 
-use crate::client::{Client, ClientContext, DefaultClientContext, NativeQueue};
+use crate::client::{Client, ClientContext, DefaultClientContext, NativeQueue, NonemptyCallback};
 use crate::config::{ClientConfig, FromClientConfig, FromClientConfigAndContext};
 use crate::error::{IsError, KafkaError, KafkaResult};
 use crate::log::{trace, warn};
@@ -42,7 +42,14 @@ pub struct AdminClient<C: ClientContext> {
     queue: Arc<NativeQueue>,
     should_stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    nonempty_callback: Option<NonemptyCallback>,
+    /// Shared by every request whose answer the polling thread has not taken.
+    unanswered: Arc<()>,
 }
+
+/// What an admin request's opaque owns until the polling thread takes its
+/// answer.
+type Request = (oneshot::Sender<NativeEvent>, Arc<()>);
 
 impl<C: ClientContext> fmt::Debug for AdminClient<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -86,7 +93,8 @@ impl<C: ClientContext> AdminClient<C> {
         for t in topics {
             native_topics.push(t.to_native(&mut err_buf)?);
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_CreateTopics(
                 self.client.native_ptr(),
@@ -129,7 +137,8 @@ impl<C: ClientContext> AdminClient<C> {
             };
             native_topics.push(native_topic);
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_DeleteTopics(
                 self.client.native_ptr(),
@@ -168,7 +177,8 @@ impl<C: ClientContext> AdminClient<C> {
             };
             native_groups.push(native_group);
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
 
         unsafe {
             rdsys::rd_kafka_DeleteGroups(
@@ -216,7 +226,8 @@ impl<C: ClientContext> AdminClient<C> {
         for p in partitions {
             native_partitions.push(p.to_native(&mut err_buf)?);
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_CreatePartitions(
                 self.client.native_ptr(),
@@ -263,7 +274,8 @@ impl<C: ClientContext> AdminClient<C> {
             NativeDeleteRecords::from_ptr(rdsys::rd_kafka_DeleteRecords_new(offsets.ptr()))
         }
         .ok_or_else(|| KafkaError::AdminOpCreation(err_buf.to_string()))?;
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_DeleteRecords(
                 self.client.native_ptr(),
@@ -332,7 +344,8 @@ impl<C: ClientContext> AdminClient<C> {
                 .unwrap()
             });
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_DescribeConfigs(
                 self.client.native_ptr(),
@@ -378,7 +391,8 @@ impl<C: ClientContext> AdminClient<C> {
         for c in configs {
             native_configs.push(c.to_native(&mut err_buf)?);
         }
-        let (native_opts, rx) = opts.to_native(self.client.native_ptr(), &mut err_buf)?;
+        let (native_opts, rx) =
+            opts.to_native(self.client.native_ptr(), &self.unanswered, &mut err_buf)?;
         unsafe {
             rdsys::rd_kafka_AlterConfigs(
                 self.client.native_ptr(),
@@ -396,6 +410,30 @@ impl<C: ClientContext> AdminClient<C> {
     pub fn poll_maintenance<T: Into<Timeout>>(&self, timeout: T) {
         let queue = self.client.main_queue();
         let _ = self.client.poll_event(&queue, timeout);
+    }
+
+    /// Number of events waiting for [`Self::poll_maintenance`].
+    pub fn queued_events(&self) -> usize {
+        self.client.main_queue().len()
+    }
+
+    /// Sets a callback that will be invoked whenever the queue
+    /// [`Self::poll_maintenance`] reads becomes nonempty.
+    ///
+    /// It is not invoked for events already queued, nor again until the queue
+    /// has been emptied: read [`Self::queued_events`] before waiting for it.
+    /// It runs on a librdkafka thread that holds the queue's lock, so it must
+    /// not call the client, block or panic. Replacing it or dropping the
+    /// client drops it once it can no longer run.
+    pub fn set_nonempty_callback<F>(&mut self, f: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let f: NonemptyCallback = Box::new(Box::new(f));
+        // SAFETY: `f` is kept until the next call replaces it or `Drop` clears
+        // it. The callback belongs to the queue, not to this reference to it.
+        unsafe { self.client.main_queue().set_nonempty_callback(&f) };
+        self.nonempty_callback = Some(f);
     }
     /// Access the underlying native client.
     pub fn inner(&self) -> &Client<C> {
@@ -440,14 +478,22 @@ impl<C: ClientContext> FromClientConfigAndContext<C> for AdminClient<C> {
             queue,
             should_stop,
             handle: Some(handle),
+            nonempty_callback: None,
+            unanswered: Arc::new(()),
         })
     }
 }
 
 impl<C: ClientContext> Drop for AdminClient<C> {
     fn drop(&mut self) {
+        self.client.main_queue().clear_nonempty_callback();
         trace!("Stopping polling");
         self.should_stop.store(true, Ordering::Relaxed);
+        // Only this thread can complete a request, so while one is unanswered
+        // it keeps its last poll. No request can begin during this drop.
+        if Arc::strong_count(&self.unanswered) == 1 {
+            self.queue.wake();
+        }
         trace!("Waiting for polling thread termination");
         match self.handle.take().unwrap().join() {
             Ok(()) => trace!("Polling stopped"),
@@ -456,13 +502,24 @@ impl<C: ClientContext> Drop for AdminClient<C> {
     }
 }
 
+/// How long the polling thread waits for an answer. A unit test can set it for
+/// the clients its thread creates.
+fn answer_poll() -> Duration {
+    #[cfg(test)]
+    if let Some(poll) = notification_tests::ANSWER_POLL.get() {
+        return poll;
+    }
+    Duration::from_millis(100)
+}
+
 fn start_poll_thread(queue: Arc<NativeQueue>, should_stop: Arc<AtomicBool>) -> JoinHandle<()> {
+    let poll = answer_poll();
     thread::Builder::new()
         .name("admin client polling thread".into())
         .spawn(move || {
             trace!("Admin polling thread loop started");
             loop {
-                let event = queue.poll(Duration::from_millis(100));
+                let event = queue.poll(poll);
                 if event.is_null() {
                     if should_stop.load(Ordering::Relaxed) {
                         // We received nothing and the thread should stop, so
@@ -472,8 +529,9 @@ fn start_poll_thread(queue: Arc<NativeQueue>, should_stop: Arc<AtomicBool>) -> J
                     continue;
                 }
                 let event = unsafe { NativeEvent::from_ptr(event).unwrap() };
-                let tx: Box<oneshot::Sender<NativeEvent>> =
+                let request: Box<Request> =
                     unsafe { IntoOpaque::from_ptr(rdsys::rd_kafka_event_opaque(event.ptr())) };
+                let (tx, _unanswered) = *request;
                 let _ = tx.send(event);
             }
             trace!("Admin polling thread loop terminated");
@@ -597,6 +655,7 @@ impl AdminOptions {
     fn to_native(
         &self,
         client: *mut RDKafka,
+        unanswered: &Arc<()>,
         err_buf: &mut ErrBuf,
     ) -> KafkaResult<(NativeAdminOptions, oneshot::Receiver<NativeEvent>)> {
         let native_opts = unsafe {
@@ -656,8 +715,8 @@ impl AdminOptions {
         }
 
         let (tx, rx) = oneshot::channel();
-        let tx = Box::into_raw(Box::new(tx)) as *mut c_void;
-        unsafe { rdsys::rd_kafka_AdminOptions_set_opaque(native_opts.ptr(), tx) };
+        let request: Box<Request> = Box::new((tx, unanswered.clone()));
+        unsafe { rdsys::rd_kafka_AdminOptions_set_opaque(native_opts.ptr(), request.into_ptr()) };
 
         Ok((native_opts, rx))
     }
@@ -1483,5 +1542,90 @@ impl Future for AlterConfigsFuture {
             }
         }
         Poll::Ready(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    thread_local! {
+        pub(super) static ANSWER_POLL: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    fn admin(bootstrap: &str) -> AdminClient<DefaultClientContext> {
+        ClientConfig::new()
+            .set("bootstrap.servers", bootstrap)
+            .create()
+            .unwrap()
+    }
+
+    #[test]
+    fn nonempty_callback_reports_a_maintenance_event_until_dropped() {
+        // Nothing listens here, so the broker failures are the events.
+        let mut admin = admin("127.0.0.1:1");
+        let counted = |admin: &mut AdminClient<DefaultClientContext>| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            admin.set_nonempty_callback(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            });
+            calls
+        };
+        let replaced = counted(&mut admin);
+        let calls = counted(&mut admin);
+        assert_eq!(Arc::strong_count(&replaced), 1);
+        let before = replaced.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "a broker failure is queued");
+            // An event queued before the callback was set hides the next one.
+            while admin.queued_events() > 0 && calls.load(Ordering::SeqCst) == 0 {
+                admin.poll_maintenance(Duration::ZERO);
+            }
+            thread::yield_now();
+        }
+        assert_eq!(replaced.load(Ordering::SeqCst), before);
+        drop(admin);
+        assert_eq!(Arc::strong_count(&calls), 1);
+    }
+
+    #[test]
+    fn dropping_an_idle_client_wakes_its_polling_thread() {
+        // Only a wake can end this poll.
+        ANSWER_POLL.set(Some(Duration::from_secs(3600)));
+        let cluster = crate::mocking::MockCluster::new(1).unwrap();
+        let admin = admin(&cluster.bootstrap_servers());
+        let (dropped, done) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            drop(admin);
+            let _ = dropped.send(());
+        });
+        assert!(
+            done.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "the polling thread is joined without waiting out its poll"
+        );
+    }
+
+    #[test]
+    fn dropping_a_client_still_completes_a_request_answered_within_the_poll() {
+        ANSWER_POLL.set(Some(Duration::from_secs(5)));
+        // No broker listens, so the request timeout is the answer, well after
+        // the drop began and well before the poll ends.
+        let admin = admin("127.0.0.1:1");
+        let timeout = Duration::from_millis(500);
+        let answer =
+            admin.delete_topics(&["t"], &AdminOptions::new().request_timeout(Some(timeout)));
+        let unanswered = Arc::downgrade(&admin.unanswered);
+        assert_eq!(unanswered.strong_count(), 2);
+        drop(admin);
+        assert_eq!(unanswered.strong_count(), 0, "the request is reclaimed");
+        assert!(
+            matches!(answer.now_or_never(), Some(Err(_))),
+            "the future has its answer"
+        );
     }
 }

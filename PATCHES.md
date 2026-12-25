@@ -625,6 +625,14 @@ dropping_a_client_still_completes_a_request_answered_within_the_poll. Retire
 the patch when an upstream release provides these notifications and the wake.
 No native gitlink or binding changes are needed.
 
+## Boundless #2830 · committed offset query after a coordinator error
+
+The native gitlink takes librdkafka 8ccf91c02. An assignment in Boundless
+src/protocols/kafka/runtime.rs that starts at the committed offset could
+otherwise wait forever after NOT_COORDINATOR. No Rust code, features or
+bindings change. See the native PATCHES.md for the behavior, the 0199
+regression and the retirement condition.
+
 ## Boundless #3207, #3499, #3515, #3520 · broker reply fields
 
 The native gitlink takes librdkafka 833c28876, which checks a Metadata row's

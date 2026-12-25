@@ -605,17 +605,22 @@ no change. Each owner clears its callbacks before it frees them. Native code
 calls the callback under the queue lock that clearing takes.
 
 Upstream's `AdminClient::drop` joins its answer thread, which notices the stop
-only when a 100 ms poll expires. Drop now wakes that poll. As upstream, the
-thread first takes every answer already queued. It no longer waits up to
-100 ms for one that is not. A future still waiting then behaves as it does
-upstream when its answer takes longer than that. Boundless finishes its admin
-operations before it drops the client.
+only when a 100 ms poll expires. When no request is unanswered, drop now wakes
+that poll. Each request's opaque holds a share of `unanswered` until the thread
+takes its answer.
+
+While a request is unanswered, drop behaves as upstream. An answer that arrives
+within the poll in progress completes its future. A later one has nobody to
+take it: the future stays pending and its sender leaks. That is upstream's
+defect, unchanged here. Boundless waits for its admin operations before it
+drops the client. Reassess when upstream completes or cancels such requests.
 
 Regressions: nonempty_callback_follows_the_report_queue_until_replaced_or_dropped,
 nonempty_callback_reports_a_record_without_a_group_event,
 nonempty_callback_reports_a_group_queue_event,
-nonempty_callback_reports_a_maintenance_event_until_dropped and
-dropping_an_idle_client_wakes_its_polling_thread. Unit tests give the answer
-thread a one-hour poll, so only the wake can end it. Retire the patch when an
-upstream release provides these notifications and the wake. No native gitlink
-or binding changes are needed.
+nonempty_callback_reports_a_maintenance_event_until_dropped,
+dropping_an_idle_client_wakes_its_polling_thread, whose one-hour poll only the
+wake can end, and
+dropping_a_client_still_completes_a_request_answered_within_the_poll. Retire
+the patch when an upstream release provides these notifications and the wake.
+No native gitlink or binding changes are needed.

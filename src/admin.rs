@@ -22,7 +22,7 @@ use futures_util::ready;
 use rdkafka_sys as rdsys;
 use rdkafka_sys::types::*;
 
-use crate::client::{Client, ClientContext, DefaultClientContext, NativeQueue};
+use crate::client::{Client, ClientContext, DefaultClientContext, NativeQueue, NonemptyCallback};
 use crate::config::{ClientConfig, FromClientConfig, FromClientConfigAndContext};
 use crate::error::{IsError, KafkaError, KafkaResult};
 use crate::log::{trace, warn};
@@ -42,6 +42,7 @@ pub struct AdminClient<C: ClientContext> {
     queue: Arc<NativeQueue>,
     should_stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    nonempty_callback: Option<NonemptyCallback>,
 }
 
 impl<C: ClientContext> fmt::Debug for AdminClient<C> {
@@ -397,6 +398,30 @@ impl<C: ClientContext> AdminClient<C> {
         let queue = self.client.main_queue();
         let _ = self.client.poll_event(&queue, timeout);
     }
+
+    /// Number of events waiting for [`Self::poll_maintenance`].
+    pub fn queued_events(&self) -> usize {
+        self.client.main_queue().len()
+    }
+
+    /// Sets a callback that will be invoked whenever the queue
+    /// [`Self::poll_maintenance`] reads becomes nonempty.
+    ///
+    /// It is not invoked for events already queued, nor again until the queue
+    /// has been emptied: read [`Self::queued_events`] before waiting for it.
+    /// It runs on a librdkafka thread that holds the queue's lock, so it must
+    /// not call the client, block or panic. Replacing it or dropping the
+    /// client drops it once it can no longer run.
+    pub fn set_nonempty_callback<F>(&mut self, f: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let f: NonemptyCallback = Box::new(Box::new(f));
+        // SAFETY: `f` is kept until the next call replaces it or `Drop` clears
+        // it. The callback belongs to the queue, not to this reference to it.
+        unsafe { self.client.main_queue().set_nonempty_callback(&f) };
+        self.nonempty_callback = Some(f);
+    }
     /// Access the underlying native client.
     pub fn inner(&self) -> &Client<C> {
         &self.client
@@ -440,14 +465,18 @@ impl<C: ClientContext> FromClientConfigAndContext<C> for AdminClient<C> {
             queue,
             should_stop,
             handle: Some(handle),
+            nonempty_callback: None,
         })
     }
 }
 
 impl<C: ClientContext> Drop for AdminClient<C> {
     fn drop(&mut self) {
+        self.client.main_queue().clear_nonempty_callback();
         trace!("Stopping polling");
         self.should_stop.store(true, Ordering::Relaxed);
+        // The thread takes every queued answer before it sees this.
+        self.queue.wake();
         trace!("Waiting for polling thread termination");
         match self.handle.take().unwrap().join() {
             Ok(()) => trace!("Polling stopped"),
@@ -456,13 +485,21 @@ impl<C: ClientContext> Drop for AdminClient<C> {
     }
 }
 
+/// How long the polling thread waits for an answer. Unit tests never let it
+/// expire: there only a wake can end the thread.
+const ANSWER_POLL: Duration = if cfg!(test) {
+    Duration::from_secs(3600)
+} else {
+    Duration::from_millis(100)
+};
+
 fn start_poll_thread(queue: Arc<NativeQueue>, should_stop: Arc<AtomicBool>) -> JoinHandle<()> {
     thread::Builder::new()
         .name("admin client polling thread".into())
         .spawn(move || {
             trace!("Admin polling thread loop started");
             loop {
-                let event = queue.poll(Duration::from_millis(100));
+                let event = queue.poll(ANSWER_POLL);
                 if event.is_null() {
                     if should_stop.load(Ordering::Relaxed) {
                         // We received nothing and the thread should stop, so
@@ -1483,5 +1520,64 @@ impl Future for AlterConfigsFuture {
             }
         }
         Poll::Ready(Ok(out))
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    fn admin(bootstrap: &str) -> AdminClient<DefaultClientContext> {
+        ClientConfig::new()
+            .set("bootstrap.servers", bootstrap)
+            .create()
+            .unwrap()
+    }
+
+    #[test]
+    fn nonempty_callback_reports_a_maintenance_event_until_dropped() {
+        // Nothing listens here, so the broker failures are the events.
+        let mut admin = admin("127.0.0.1:1");
+        let counted = |admin: &mut AdminClient<DefaultClientContext>| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            admin.set_nonempty_callback(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            });
+            calls
+        };
+        let replaced = counted(&mut admin);
+        let calls = counted(&mut admin);
+        assert_eq!(Arc::strong_count(&replaced), 1);
+        let before = replaced.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "a broker failure is queued");
+            // An event queued before the callback was set hides the next one.
+            while admin.queued_events() > 0 && calls.load(Ordering::SeqCst) == 0 {
+                admin.poll_maintenance(Duration::ZERO);
+            }
+            thread::yield_now();
+        }
+        assert_eq!(replaced.load(Ordering::SeqCst), before);
+        drop(admin);
+        assert_eq!(Arc::strong_count(&calls), 1);
+    }
+
+    #[test]
+    fn dropping_an_idle_client_wakes_its_polling_thread() {
+        let cluster = crate::mocking::MockCluster::new(1).unwrap();
+        let admin = admin(&cluster.bootstrap_servers());
+        let (dropped, done) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            drop(admin);
+            let _ = dropped.send(());
+        });
+        assert!(
+            done.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "the polling thread is joined without waiting out its poll"
+        );
     }
 }

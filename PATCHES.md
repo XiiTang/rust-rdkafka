@@ -586,3 +586,36 @@ The native gitlink takes librdkafka 69e56fd8d. Consumer unassignment in
 Boundless src/protocols/kafka/runtime.rs can otherwise end the process
 on a Windows runtime check. No Rust code, features or bindings change.
 See the native PATCHES.md for the cgrp regression and retirement condition.
+
+## Boundless Kafka waits · nonempty notifications
+
+Boundless src/protocols/kafka/runtime.rs serves each client from one thread.
+That thread waits for native events, records, commands, delivery room and its
+own stop together. Polling with a timeout can wait for only one of them, so
+closing a producer or delivering the first record to an idle consumer waited
+for the poll to expire.
+
+`BaseProducer`, `AdminClient` and `BaseConsumer` have `set_nonempty_callback`
+and `queued_events`. `BaseConsumer::queued_records` replaces
+`record_queue_len_for_tests`. Upstream has the callback for `BaseConsumer`
+only, on its group queue. Here it also covers the separate record queue when
+that queue is enabled. The callback fires when a queue becomes nonempty, so a
+caller reads the lengths before it waits. A caller that sets no callback sees
+no change. Each owner clears its callbacks before it frees them. Native code
+calls the callback under the queue lock that clearing takes.
+
+Upstream's `AdminClient::drop` joins its answer thread, which notices the stop
+only when a 100 ms poll expires. Drop now wakes that poll. As upstream, the
+thread first takes every answer already queued. It no longer waits up to
+100 ms for one that is not. A future still waiting then behaves as it does
+upstream when its answer takes longer than that. Boundless finishes its admin
+operations before it drops the client.
+
+Regressions: nonempty_callback_follows_the_report_queue_until_replaced_or_dropped,
+nonempty_callback_reports_a_record_without_a_group_event,
+nonempty_callback_reports_a_group_queue_event,
+nonempty_callback_reports_a_maintenance_event_until_dropped and
+dropping_an_idle_client_wakes_its_polling_thread. Unit tests give the answer
+thread a one-hour poll, so only the wake can end it. Retire the patch when an
+upstream release provides these notifications and the wake. No native gitlink
+or binding changes are needed.

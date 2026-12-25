@@ -751,9 +751,52 @@ unsafe impl KafkaDrop for RDKafkaQueue {
 unsafe impl Sync for NativeQueue {}
 unsafe impl Send for NativeQueue {}
 
+/// A callback librdkafka invokes when a queue becomes nonempty.
+///
+/// The double indirection is required because `&dyn Fn` is a fat pointer.
+pub(crate) type NonemptyCallback = Box<Box<dyn Fn() + Send + Sync>>;
+
 impl NativeQueue {
     pub fn poll<T: Into<Timeout>>(&self, t: T) -> *mut RDKafkaEvent {
         unsafe { rdsys::rd_kafka_queue_poll(self.ptr(), t.into().as_millis()) }
+    }
+
+    /// Number of operations waiting on the queue.
+    pub(crate) fn len(&self) -> usize {
+        unsafe { rdsys::rd_kafka_queue_length(self.ptr()) }
+    }
+
+    /// Makes a blocked poll, or the next one that finds no operation, return
+    /// without waiting.
+    pub(crate) fn wake(&self) {
+        unsafe { rdsys::rd_kafka_queue_yield(self.ptr()) }
+    }
+
+    /// Invokes `callback` whenever the queue becomes nonempty, in place of any
+    /// callback set before.
+    ///
+    /// librdkafka reads and calls the callback under the queue's lock, which
+    /// replacing and clearing it also take: once either returns, the previous
+    /// callback is not running and is not called again.
+    ///
+    /// # Safety
+    ///
+    /// `callback` must stay alive until it is replaced or cleared.
+    pub(crate) unsafe fn set_nonempty_callback(&self, callback: &NonemptyCallback) {
+        unsafe extern "C" fn nonempty(_: *mut RDKafka, opaque: *mut c_void) {
+            let callback = opaque as *const Box<dyn Fn() + Send + Sync>;
+            (*callback)();
+        }
+        rdsys::rd_kafka_queue_cb_event_enable(
+            self.ptr(),
+            Some(nonempty),
+            &**callback as *const Box<dyn Fn() + Send + Sync> as *mut c_void,
+        )
+    }
+
+    /// Clears the callback set by [`Self::set_nonempty_callback`].
+    pub(crate) fn clear_nonempty_callback(&self) {
+        unsafe { rdsys::rd_kafka_queue_cb_event_enable(self.ptr(), None, ptr::null_mut()) }
     }
 }
 

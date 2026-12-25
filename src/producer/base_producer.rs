@@ -60,7 +60,7 @@ use rdkafka_sys::rd_kafka_vtype_t::*;
 use rdkafka_sys::types::*;
 
 use crate::admin::NativeEvent;
-use crate::client::{Client, EventPollResult, NativeQueue};
+use crate::client::{Client, EventPollResult, NativeQueue, NonemptyCallback};
 use crate::config::{ClientConfig, FromClientConfig, FromClientConfigAndContext};
 use crate::consumer::ConsumerGroupMetadata;
 use crate::error::{IsError, KafkaError, KafkaResult, RDKafkaError};
@@ -342,6 +342,7 @@ where
     _partitioner: PhantomData<Part>,
     // Dropped after `client` and `queue`, once librdkafka is destroyed.
     outstanding: Outstanding<<C as ProducerContext<Part>>::DeliveryOpaque>,
+    nonempty_callback: Option<NonemptyCallback>,
     #[cfg(test)]
     leave_reports_unread: AtomicBool,
     #[cfg(feature = "native-test-adapter")]
@@ -436,6 +437,7 @@ where
             queue,
             _partitioner: PhantomData,
             outstanding: Outstanding::new(),
+            nonempty_callback: None,
             #[cfg(test)]
             leave_reports_unread: AtomicBool::new(false),
             #[cfg(feature = "native-test-adapter")]
@@ -470,6 +472,30 @@ where
                 break;
             }
         }
+    }
+
+    /// Number of events waiting for [`Self::poll`].
+    pub fn queued_events(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Sets a callback that will be invoked whenever the queue
+    /// [`Self::poll`] reads becomes nonempty.
+    ///
+    /// It is not invoked for events already queued, nor again until the queue
+    /// has been emptied: read [`Self::queued_events`] before waiting for it.
+    /// It runs on a librdkafka thread that holds the queue's lock, so it must
+    /// not call the client, block or panic. Replacing it or dropping the
+    /// producer drops it once it can no longer run.
+    pub fn set_nonempty_callback<F>(&mut self, f: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let f: NonemptyCallback = Box::new(Box::new(f));
+        // SAFETY: `f` is kept until the next call replaces it or `Drop` clears
+        // it.
+        unsafe { self.queue.set_nonempty_callback(&f) };
+        self.nonempty_callback = Some(f);
     }
 
     fn handle_delivery_report_event(&self, event: NativeEvent) {
@@ -734,6 +760,7 @@ where
     C: ProducerContext<Part>,
 {
     fn drop(&mut self) {
+        self.queue.clear_nonempty_callback();
         self.purge(PurgeConfig::default().queue().inflight());
         // Still have to flush after purging to get the results that have been made ready by the purge
         // Reports still unread are destroyed with the client; their opaques are
@@ -1007,6 +1034,63 @@ mod ownership_tests {
             assert!(Instant::now() < deadline, "delivery reports");
             producer.poll(Duration::from_millis(50));
         }
+    }
+    #[test]
+    fn nonempty_callback_follows_the_report_queue_until_replaced_or_dropped() {
+        // No broker is configured, so a purge is the only source of events.
+        let mut p: BaseProducer = ClientConfig::new().create().unwrap();
+        let purge_one = |p: &BaseProducer| {
+            assert!(p
+                .send(BaseRecord::<(), _>::to("purged").payload(b"v"))
+                .is_ok());
+            p.purge(PurgeConfig::default().queue());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while p.queued_events() == 0 {
+                assert!(Instant::now() < deadline, "the purged record is reported");
+                std::thread::yield_now();
+            }
+        };
+        let drain = |p: &BaseProducer| {
+            while p.queued_events() > 0 {
+                p.poll(Duration::ZERO);
+            }
+        };
+        let counted = |p: &mut BaseProducer| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            p.set_nonempty_callback(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            });
+            calls
+        };
+
+        purge_one(&p);
+        let first = counted(&mut p);
+        assert_eq!(first.load(Ordering::SeqCst), 0, "already queued");
+        purge_one(&p);
+        assert_eq!(first.load(Ordering::SeqCst), 0, "still nonempty");
+        drain(&p);
+        purge_one(&p);
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+        drain(&p);
+        purge_one(&p);
+        assert_eq!(first.load(Ordering::SeqCst), 2, "nonempty again");
+
+        let second = counted(&mut p);
+        assert_eq!(Arc::strong_count(&first), 1, "a replaced callback is freed");
+        drain(&p);
+        purge_one(&p);
+        assert_eq!(first.load(Ordering::SeqCst), 2);
+        assert_eq!(second.load(Ordering::SeqCst), 1);
+
+        // Dropping the producer purges this record and reports it.
+        drain(&p);
+        assert!(p
+            .send(BaseRecord::<(), _>::to("purged").payload(b"v"))
+            .is_ok());
+        drop(p);
+        assert_eq!(second.load(Ordering::SeqCst), 1, "cleared before the purge");
+        assert_eq!(Arc::strong_count(&second), 1);
     }
     #[test]
     fn delivery_opaques_return_at_the_callback_and_events_still_destroy() {

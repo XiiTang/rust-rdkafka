@@ -13,7 +13,7 @@ use rdkafka_sys as rdsys;
 use rdkafka_sys::types::*;
 
 use crate::admin::NativeEvent;
-use crate::client::{Client, EventPollResult, NativeClient, NativeQueue};
+use crate::client::{Client, EventPollResult, NativeClient, NativeQueue, NonemptyCallback};
 use crate::config::{
     ClientConfig, FromClientConfig, FromClientConfigAndContext, NativeClientConfig,
 };
@@ -116,7 +116,7 @@ where
     client: Client<C>,
     queue: NativeQueue,
     group_id: Option<String>,
-    nonempty_callback: Option<Box<Box<dyn Fn() + Send + Sync>>>,
+    nonempty_callback: Option<NonemptyCallback>,
 }
 
 impl<C> fmt::Debug for BaseConsumer<C>
@@ -362,12 +362,15 @@ where
             .into()
     }
 
-    /// Number of operations waiting on the separate record queue.
-    #[cfg(feature = "native-test-adapter")]
-    pub fn record_queue_len_for_tests(&self) -> Option<usize> {
-        self.records
-            .as_ref()
-            .map(|queue| unsafe { rdsys::rd_kafka_queue_length(queue.ptr()) })
+    /// Number of events waiting for [`Self::poll`].
+    pub fn queued_events(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Number of operations waiting for [`Self::poll_records`], or `None`
+    /// without a separate record queue.
+    pub fn queued_records(&self) -> Option<usize> {
+        self.records.as_ref().map(|queue| queue.len())
     }
 
     pub(crate) fn poll_queue<T: Into<Timeout>>(
@@ -626,32 +629,27 @@ where
         self.client.native_client()
     }
 
-    /// Sets a callback that will be invoked whenever the queue becomes
-    /// nonempty.
+    /// Sets a callback that will be invoked whenever the queue, or the separate
+    /// record queue if there is one, becomes nonempty.
+    ///
+    /// It is not invoked for events already queued, nor again until the queue
+    /// has been emptied: read [`Self::queued_events`] and
+    /// [`Self::queued_records`] before waiting for it. It runs on a librdkafka
+    /// thread that holds the queue's lock, so it must not call the client,
+    /// block or panic. Replacing it or dropping the consumer drops it once it
+    /// can no longer run.
     pub fn set_nonempty_callback<F>(&mut self, f: F)
     where
         F: Fn() + Send + Sync + 'static,
     {
-        // SAFETY: we keep `F` alive until the next call to
-        // `rd_kafka_queue_cb_event_enable`. That might be the next call to
-        // `set_nonempty_callback` or it might be when the queue is dropped. The
-        // double indirection is required because `&dyn Fn` is a fat pointer.
-
-        unsafe extern "C" fn native_message_queue_nonempty_cb(
-            _: *mut RDKafka,
-            opaque_ptr: *mut c_void,
-        ) {
-            let f = opaque_ptr as *const *const (dyn Fn() + Send + Sync);
-            (**f)();
-        }
-
-        let f: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
+        let f: NonemptyCallback = Box::new(Box::new(f));
+        // SAFETY: `f` is kept until the next call replaces it on every queue
+        // or `Drop` clears it.
         unsafe {
-            rdsys::rd_kafka_queue_cb_event_enable(
-                self.queue.ptr(),
-                Some(native_message_queue_nonempty_cb),
-                &*f as *const _ as *mut c_void,
-            )
+            self.queue.set_nonempty_callback(&f);
+            if let Some(records) = &self.records {
+                records.set_nonempty_callback(&f);
+            }
         }
         self.nonempty_callback = Some(f);
     }
@@ -997,7 +995,10 @@ where
     C: ConsumerContext,
 {
     fn drop(&mut self) {
-        unsafe { rdsys::rd_kafka_queue_cb_event_enable(self.queue.ptr(), None, ptr::null_mut()) }
+        self.queue.clear_nonempty_callback();
+        if let Some(records) = &self.records {
+            records.clear_nonempty_callback();
+        }
 
         trace!("Destroying consumer: {:?}", self.client.native_ptr());
         if self.group_id.is_some() && self.client.context().supplied_transport().is_none() {
@@ -1213,7 +1214,101 @@ mod pending_commit_tests {
 #[cfg(test)]
 mod record_queue_tests {
     use super::*;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn wait(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn nonempty_callback_reports_a_record_without_a_group_event() {
+        let cluster = crate::mocking::MockCluster::new(1).unwrap();
+        cluster.create_topic("t", 1, 1).unwrap();
+        let mut consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", cluster.bootstrap_servers())
+            .set("group.id", "record-callback")
+            .set("enable.auto.commit", "false")
+            .set("enable.consumer.record.queue", "true")
+            .create()
+            .unwrap();
+        let mut partitions = TopicPartitionList::new();
+        partitions
+            .add_partition_offset("t", 0, Offset::Beginning)
+            .unwrap();
+        consumer.assign(&partitions).unwrap();
+        let counted = |consumer: &mut BaseConsumer| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            consumer.set_nonempty_callback(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            });
+            calls
+        };
+        let writer: crate::producer::BaseProducer = ClientConfig::new()
+            .set("bootstrap.servers", cluster.bootstrap_servers())
+            .create()
+            .unwrap();
+        let write = || {
+            assert!(writer
+                .send(
+                    crate::producer::BaseRecord::<(), _>::to("t")
+                        .partition(0)
+                        .payload(b"v")
+                )
+                .is_ok());
+        };
+
+        let first = counted(&mut consumer);
+        write();
+        wait("the record is queued", || {
+            consumer.queued_records() == Some(1)
+        });
+        assert_eq!(consumer.queued_events(), 0);
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+
+        // Both queues give up the callback they replace.
+        let second = counted(&mut consumer);
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert!(consumer.poll_records().unwrap().is_ok());
+        write();
+        wait("the next record is queued", || {
+            consumer.queued_records() == Some(1)
+        });
+        assert_eq!(first.load(Ordering::SeqCst), 1);
+        assert_eq!(second.load(Ordering::SeqCst), 1);
+        drop(consumer);
+        assert_eq!(Arc::strong_count(&second), 1);
+    }
+
+    #[test]
+    fn nonempty_callback_reports_a_group_queue_event() {
+        // Nothing listens here, so the broker failure is the event.
+        let mut consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", "127.0.0.1:1")
+            .set("group.id", "event-callback")
+            .set("enable.consumer.record.queue", "true")
+            .create()
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        consumer.set_nonempty_callback(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        wait("a broker failure is queued", || {
+            // An event queued before the callback was set hides the next one.
+            while consumer.queued_events() > 0 && calls.load(Ordering::SeqCst) == 0 {
+                let _ = consumer.poll(Duration::ZERO);
+            }
+            calls.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(consumer.queued_records(), Some(0));
+        drop(consumer);
+        assert_eq!(Arc::strong_count(&calls), 1);
+    }
 
     #[test]
     fn consumer_owns_record_queue_until_native_disposal() {

@@ -586,3 +586,11 @@ The native gitlink takes librdkafka 69e56fd8d. Consumer unassignment in
 Boundless src/protocols/kafka/runtime.rs can otherwise end the process
 on a Windows runtime check. No Rust code, features or bindings change.
 See the native PATCHES.md for the cgrp regression and retirement condition.
+
+## Boundless #2830 · committed offset query after a coordinator error
+
+The native gitlink takes librdkafka 8ccf91c02. An assignment in Boundless
+src/protocols/kafka/runtime.rs that starts at the committed offset could
+otherwise wait forever after NOT_COORDINATOR. No Rust code, features or
+bindings change. See the native PATCHES.md for the behavior, the 0199
+regression and the retirement condition.

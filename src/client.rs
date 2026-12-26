@@ -114,6 +114,10 @@ fn broker_request_error(
 /// [`ConsumerContext`]: crate::consumer::ConsumerContext
 /// [`ProducerContext`]: crate::producer::ProducerContext
 pub trait ClientContext: Send + Sync {
+    /// A classic leader ignored this member subscription entry. The index is
+    /// zero-based. Runs synchronously on the native group thread.
+    fn ignored_pattern(&self, _generation: i32, _member: &[u8], _index: i32, _pattern: &[u8]) {}
+
     /// Optional caller-owned transport boundary for every broker connection.
     fn supplied_transport(&self) -> Option<&crate::transport::SuppliedTransport> {
         None
@@ -274,6 +278,29 @@ impl<T> From<EventPollResult<T>> for Option<T> {
     }
 }
 
+unsafe extern "C" fn native_ignored_pattern<C: ClientContext>(
+    opaque: *mut c_void,
+    generation: i32,
+    member: *const c_char,
+    member_len: usize,
+    index: i32,
+    pattern: *const c_char,
+    pattern_len: usize,
+) {
+    // The client owns the context until after native destruction. JoinGroup
+    // owns both counted fields for this callback. An empty ID may be null.
+    let context = unsafe { &*opaque.cast::<C>() };
+    let member = if member_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(member.cast(), member_len) }
+    };
+    let pattern = unsafe { std::slice::from_raw_parts(pattern.cast(), pattern_len) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        context.ignored_pattern(generation, member, index, pattern)
+    }));
+}
+
 unsafe extern "C" fn native_synchronous_log<C: ClientContext>(
     client: *const RDKafka,
     level: i32,
@@ -345,6 +372,10 @@ impl<C: ClientContext> Client<C> {
             }
         }
         unsafe {
+            rdsys::rd_kafka_conf_set_ignored_pattern_cb(
+                native_config.ptr(),
+                Some(native_ignored_pattern::<C>),
+            );
             crate::sasl::install_admission::<C>(native_config.ptr());
         }
         if context.supplied_sasl().is_some() {

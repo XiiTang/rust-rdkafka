@@ -4034,6 +4034,23 @@ extern "C" {
         timeout_ms: c_int,
     ) -> *mut rd_kafka_error_t;
 }
+pub type rd_kafka_ignored_pattern_cb_t = Option<
+    unsafe extern "C" fn(
+        opaque: *mut c_void,
+        generation: i32,
+        member: *const c_char,
+        member_len: usize,
+        index: i32,
+        pattern: *const c_char,
+        pattern_len: usize,
+    ),
+>;
+extern "C" {
+    pub fn rd_kafka_conf_set_ignored_pattern_cb(
+        conf: *mut rd_kafka_conf_t,
+        callback: rd_kafka_ignored_pattern_cb_t,
+    );
+}
 extern "C" {
     pub fn rd_kafka_conf_set_runtime_connect_cb(
         arg1: *mut rd_kafka_conf_t,

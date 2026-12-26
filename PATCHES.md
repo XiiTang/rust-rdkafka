@@ -729,3 +729,12 @@ and bindgen 0.72.1, taking the missing message, share and mock functions
 and their types. The function set is upstream's plus the runtime functions.
 Keep the open error newtype. Compare the exported names on regeneration
 and run the wrapper and sys library tests. No new runtime behavior.
+
+## Ignored classic subscriptions (Boundless #3528)
+
+Expose the counted member and pattern as borrowed slices for the duration
+of the synchronous JoinGroup callback with generation and index. The
+Boundless Kafka runtime publishes a connection observation. The callback
+cannot unwind across C or change assignment, retry or close decisions.
+Exercise with the scripted classic leader regression. Retire with the
+native literal-only patch when upstream offers equivalent notification.

@@ -503,17 +503,9 @@ where
                     KafkaError::MessageConsumptionFatal(rdkafka_err.into())
                         .with_reply(rdsys::rd_kafka_event_broker_reply(event.ptr()))
                 })
-            } else if rdkafka_err == rdsys::rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR__METADATA_LIMIT {
-                let detail = unsafe {
-                    std::ffi::CStr::from_ptr(rdsys::rd_kafka_event_error_string(event.ptr()))
-                };
-                Some(KafkaError::MetadataLimit(
-                    detail.to_string_lossy().into_owned(),
-                ))
             } else {
                 Some(unsafe {
-                    KafkaError::MessageConsumption(rdkafka_err.into())
-                        .with_reply(rdsys::rd_kafka_event_broker_reply(event.ptr()))
+                    KafkaError::MessageConsumption(rdkafka_err.into()).with_error_event(event.ptr())
                 })
             }
         } else {

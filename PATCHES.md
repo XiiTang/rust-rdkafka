@@ -693,3 +693,11 @@ Boundless committed rows use these accessors for successful and retained
 answers. The independent OffsetFetch fixture in Kafka failure_rows checks
 embedded NUL, invalid UTF-8 and known and absent epochs. Retire when both
 accessors are available upstream.
+
+### Structured Metadata limit (Boundless #3139)
+
+Use librdkafka 98baa4a6d31cb052e666ca7d4a6d1dc51b8fea37 to take the maximum and first
+observed count from the same error or event, alongside the native text.
+Keep the previous classification for an unmeasured error. Neither synchronous
+nor queued handling introduces waits or retries. The Boundless Program
+regression tests all three paths. Retire with the native guard.

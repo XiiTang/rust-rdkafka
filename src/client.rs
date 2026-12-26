@@ -466,10 +466,7 @@ impl<C: ClientContext> Client<C> {
 
     fn handle_error_event(&self, event: *mut RDKafkaEvent) {
         let rdkafka_err = unsafe { rdsys::rd_kafka_event_error(event) };
-        let error = unsafe {
-            KafkaError::Global(rdkafka_err.into())
-                .with_reply(rdsys::rd_kafka_event_broker_reply(event))
-        };
+        let error = unsafe { KafkaError::Global(rdkafka_err.into()).with_error_event(event) };
         let reason =
             unsafe { CStr::from_ptr(rdsys::rd_kafka_event_error_string(event)).to_string_lossy() };
         self.context().error(error, reason.trim());

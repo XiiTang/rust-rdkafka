@@ -323,7 +323,14 @@ pub enum KafkaError {
     /// Metadata fetch error.
     MetadataFetch(RDKafkaErrorCode),
     /// Local Metadata refusal including the count reached before parsing stopped.
-    MetadataLimit(String),
+    MetadataLimit {
+        /// Native description.
+        detail: String,
+        /// Combined topic and partition limit.
+        maximum: u64,
+        /// First sum above the limit.
+        observed: u64,
+    },
     /// No message was received.
     NoMessageReceived,
     /// Unexpected null pointer
@@ -392,7 +399,7 @@ impl fmt::Debug for KafkaError {
             KafkaError::MessageProduction(err) => {
                 write!(f, "KafkaError (Message production error: {})", err)
             }
-            KafkaError::MetadataLimit(detail) => write!(f, "KafkaError ({})", detail),
+            KafkaError::MetadataLimit { detail, .. } => write!(f, "KafkaError ({})", detail),
             KafkaError::MetadataFetch(err) => {
                 write!(f, "KafkaError (Metadata fetch error: {})", err)
             }
@@ -448,7 +455,7 @@ impl fmt::Display for KafkaError {
             }
             KafkaError::MessageProduction(err) => write!(f, "Message production error: {}", err),
             KafkaError::MetadataFetch(err) => write!(f, "Meta data fetch error: {}", err),
-            KafkaError::MetadataLimit(detail) => write!(f, "{}", detail),
+            KafkaError::MetadataLimit { detail, .. } => write!(f, "{}", detail),
             KafkaError::NoMessageReceived => {
                 write!(f, "No message received within the given poll interval")
             }
@@ -489,7 +496,7 @@ impl Error for KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(err),
             KafkaError::MessageProduction(err) => Some(err),
             KafkaError::MetadataFetch(err) => Some(err),
-            KafkaError::MetadataLimit(_) => Some(&RDKafkaErrorCode::MetadataLimit),
+            KafkaError::MetadataLimit { .. } => Some(&RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
             KafkaError::OffsetFetch(err) => Some(err),
@@ -536,7 +543,7 @@ impl KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(*err),
             KafkaError::MessageProduction(err) => Some(*err),
             KafkaError::MetadataFetch(err) => Some(*err),
-            KafkaError::MetadataLimit(_) => Some(RDKafkaErrorCode::MetadataLimit),
+            KafkaError::MetadataLimit { .. } => Some(RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
             KafkaError::OffsetFetch(err) => Some(*err),
@@ -573,9 +580,36 @@ impl KafkaError {
             _ => unreachable!("BrokerReply decoding returns only InvalidResponse"),
         }
     }
+    pub(crate) unsafe fn with_error_event(self, event: *mut rdsys::rd_kafka_event_t) -> Self {
+        if self.rdkafka_error_code() == Some(RDKafkaErrorCode::MetadataLimit) {
+            let mut maximum = 0;
+            let observed = rdsys::rd_kafka_event_metadata_items(event, &mut maximum);
+            if observed != 0 {
+                let detail = CStr::from_ptr(rdsys::rd_kafka_event_error_string(event))
+                    .to_string_lossy()
+                    .into_owned();
+                return Self::MetadataLimit {
+                    detail,
+                    maximum,
+                    observed,
+                };
+            }
+        }
+        self.with_reply(rdsys::rd_kafka_event_broker_reply(event))
+    }
+
     pub(crate) fn with_native_error(self, native: &RDKafkaError) -> Self {
         if native.code() == RDKafkaErrorCode::MetadataLimit {
-            return Self::MetadataLimit(native.string());
+            let mut maximum = 0;
+            let observed =
+                unsafe { rdsys::rd_kafka_error_metadata_items(native.ptr(), &mut maximum) };
+            if observed != 0 {
+                return Self::MetadataLimit {
+                    detail: native.string(),
+                    maximum,
+                    observed,
+                };
+            }
         }
         match native.broker_reply() {
             Ok(Some(reply)) => Self::BrokerReply {

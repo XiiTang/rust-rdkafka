@@ -516,6 +516,10 @@ pub struct rd_kafka_broker_reply_s {
 }
 pub type rd_kafka_broker_reply_t = rd_kafka_broker_reply_s;
 extern "C" {
+    pub fn rd_kafka_error_metadata_items(
+        error: *const rd_kafka_error_t,
+        maximum: *mut u64,
+    ) -> u64;
     pub fn rd_kafka_error_broker_reply(
         error: *const rd_kafka_error_t,
     ) -> *const rd_kafka_broker_reply_t;
@@ -3857,6 +3861,10 @@ extern "C" {
     );
 }
 extern "C" {
+    pub fn rd_kafka_event_metadata_items(
+        event: *const rd_kafka_event_t,
+        maximum: *mut u64,
+    ) -> u64;
     pub fn rd_kafka_event_broker_reply(
         event: *const rd_kafka_event_t,
     ) -> *const rd_kafka_broker_reply_t;

@@ -701,3 +701,12 @@ observed count from the same error or event, alongside the native text.
 Keep the previous classification for an unmeasured error. Neither synchronous
 nor queued handling introduces waits or retries. The Boundless Program
 regression tests all three paths. Retire with the native guard.
+
+## Group configuration source (Boundless #2087)
+
+Backport fede1024/rust-rdkafka #891, a944a841facc0b803c49eba00e9232b9176a74c2.
+The 0.40.0 extractor rejects a group override (8) as an unknown source,
+discarding the entire DescribeConfigs response. Keep the upstream mapping
+and test_group_config_source. Boundless operations::source publishes the
+group source alongside the other resource results. No change to transport,
+timeouts, cancellation or unknown sources. Remove when a release includes it.

@@ -710,3 +710,22 @@ discarding the entire DescribeConfigs response. Keep the upstream mapping
 and test_group_config_source. Boundless operations::source publishes the
 group source alongside the other resource results. No change to transport,
 timeouts, cancellation or unknown sources. Remove when a release includes it.
+
+## Log delivery and generated declarations (Boundless #3724)
+
+The client construction patch in 41924c20 honors an explicit
+`log.queue=false`. Upstream always enables the queue and routes it to
+the main queue. Boundless runtime and state validation clients cannot
+depend on polling that queue to drain logs. Install native_synchronous_log
+instead, use the existing client context and contain callback panics.
+This changes log dispatch only. Default queue users and request deadlines,
+cancellation, retries and close are unchanged. Boundless reply_fields
+observes native leader updates through the synchronous callback.
+Keep until upstream supports this mode or the runtime no longer needs it.
+
+The 0.40.0 fork omitted 47 public FFI declarations present in upstream
+and in the 2.16.0 headers. Regenerated with rdkafka-sys/update-bindings.sh
+and bindgen 0.72.1, taking the missing message, share and mock functions
+and their types. The function set is upstream's plus the runtime functions.
+Keep the open error newtype. Compare the exported names on regeneration
+and run the wrapper and sys library tests. No new runtime behavior.

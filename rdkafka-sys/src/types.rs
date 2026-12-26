@@ -257,6 +257,8 @@ pub enum RDKafkaErrorCode {
     BrokerPopulation = -136,
     /// `partition.population.max` reached.
     PartitionPopulation = -135,
+    /// The runtime Metadata reply exceeds the combined topic and partition limit.
+    MetadataLimit = -134,
     #[doc(hidden)]
     End = -100,
     /// Unknown broker error.
@@ -812,6 +814,7 @@ impl RDKafkaErrorCode {
             Self::DestroyBroker => RDKafkaRespErr::RD_KAFKA_RESP_ERR__DESTROY_BROKER.0,
             Self::BrokerPopulation => RDKafkaRespErr::RD_KAFKA_RESP_ERR__BROKER_POPULATION.0,
             Self::PartitionPopulation => RDKafkaRespErr::RD_KAFKA_RESP_ERR__PARTITION_POPULATION.0,
+            Self::MetadataLimit => RDKafkaRespErr::RD_KAFKA_RESP_ERR__METADATA_LIMIT.0,
             Self::UnknownTopicId => RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_ID.0,
             Self::FencedMemberEpoch => RDKafkaRespErr::RD_KAFKA_RESP_ERR_FENCED_MEMBER_EPOCH.0,
             Self::UnreleasedInstanceId => {

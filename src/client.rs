@@ -482,23 +482,43 @@ impl<C: ClientContext> Client<C> {
         topic: Option<&str>,
         timeout: T,
     ) -> KafkaResult<Metadata> {
+        let topic = topic.map(|name| self.native_topic(name)).transpose()?;
+        self.fetch_metadata_inner(false, topic.as_ref(), timeout.into())
+    }
+
+    /// Request brokers without enumerating topics. Metadata v0 brokers
+    /// cannot distinguish this request from a request for all topics.
+    pub fn fetch_broker_metadata<T: Into<Timeout>>(&self, timeout: T) -> KafkaResult<Metadata> {
+        self.fetch_metadata_inner(true, None, timeout.into())
+    }
+
+    fn fetch_metadata_inner(
+        &self,
+        brokers_only: bool,
+        topic: Option<&NativeTopic>,
+        timeout: Timeout,
+    ) -> KafkaResult<Metadata> {
         let mut metadata_ptr: *const RDKafkaMetadata = ptr::null_mut();
-        let (flag, native_topic) = if let Some(topic_name) = topic {
-            (0, Some(self.native_topic(topic_name)?))
-        } else {
-            (1, None)
-        };
         trace!("Starting metadata fetch");
         let mut native_error = ptr::null_mut();
         let ret = unsafe {
-            rdsys::rd_kafka_metadata_with_error(
-                self.native_ptr(),
-                flag,
-                native_topic.map(|t| t.ptr()).unwrap_or_else(ptr::null_mut),
-                &mut metadata_ptr as *mut *const RDKafkaMetadata,
-                timeout.into().as_millis(),
-                &mut native_error,
-            )
+            if brokers_only {
+                rdsys::rd_kafka_broker_metadata_with_error(
+                    self.native_ptr(),
+                    &mut metadata_ptr,
+                    timeout.as_millis(),
+                    &mut native_error,
+                )
+            } else {
+                rdsys::rd_kafka_metadata_with_error(
+                    self.native_ptr(),
+                    i32::from(topic.is_none()),
+                    topic.map_or(ptr::null_mut(), |t| t.ptr()),
+                    &mut metadata_ptr,
+                    timeout.as_millis(),
+                    &mut native_error,
+                )
+            }
         };
         trace!("Metadata fetch completed");
         let native_error = unsafe { RDKafkaError::from_ptr(native_error) };

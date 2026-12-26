@@ -199,6 +199,7 @@ pub fn rd_kafka_resp_err_t_to_rdkafka_error(err: RDKafkaRespErr) -> RDKafkaError
         RDKafkaRespErr::RD_KAFKA_RESP_ERR__DESTROY_BROKER => DestroyBroker,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR__BROKER_POPULATION => BrokerPopulation,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR__PARTITION_POPULATION => PartitionPopulation,
+        RDKafkaRespErr::RD_KAFKA_RESP_ERR__METADATA_LIMIT => MetadataLimit,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_ID => UnknownTopicId,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_FENCED_MEMBER_EPOCH => FencedMemberEpoch,
         RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNRELEASED_INSTANCE_ID => UnreleasedInstanceId,

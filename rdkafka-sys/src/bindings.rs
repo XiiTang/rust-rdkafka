@@ -229,6 +229,7 @@ impl rd_kafka_resp_err_t {
     pub const RD_KAFKA_RESP_ERR__BROKER_POPULATION: rd_kafka_resp_err_t = rd_kafka_resp_err_t(-136);
     pub const RD_KAFKA_RESP_ERR__PARTITION_POPULATION: rd_kafka_resp_err_t =
         rd_kafka_resp_err_t(-135);
+    pub const RD_KAFKA_RESP_ERR__METADATA_LIMIT: rd_kafka_resp_err_t = rd_kafka_resp_err_t(-134);
     pub const RD_KAFKA_RESP_ERR__END: rd_kafka_resp_err_t = rd_kafka_resp_err_t(-100);
     pub const RD_KAFKA_RESP_ERR_UNKNOWN: rd_kafka_resp_err_t = rd_kafka_resp_err_t(-1);
     pub const RD_KAFKA_RESP_ERR_NO_ERROR: rd_kafka_resp_err_t = rd_kafka_resp_err_t(0);
@@ -3871,6 +3872,14 @@ extern "C" {
     pub fn rd_kafka_ConfigResource_broker_reply(
         resource: *const rd_kafka_ConfigResource_t,
     ) -> *const rd_kafka_broker_reply_t;
+}
+extern "C" {
+    pub fn rd_kafka_broker_metadata_with_error(
+        arg1: *mut rd_kafka_t,
+        arg2: *mut *const rd_kafka_metadata_t,
+        arg3: c_int,
+        arg4: *mut *mut rd_kafka_error_t,
+    ) -> rd_kafka_resp_err_t;
 }
 extern "C" {
     pub fn rd_kafka_metadata_with_error(

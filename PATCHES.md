@@ -648,3 +648,18 @@ reports a missing name as an invalid response.
 a_topic_without_a_name_reads_as_none covers the conversion and
 Boundless a_metadata_row_without_a_name_is_an_invalid_response covers the
 reply. Retire with try_name.
+
+## Broker discovery (Boundless #3139)
+
+With librdkafka a545e1b6, Boundless Kafka open_metadata calls
+`Client::fetch_broker_metadata`. Upstream 0.40.0 offers one topic or all
+topics. The new call asks for brokers alone where Metadata v1 or later is
+available. The two calls share timeout conversion, ownership of the returned
+Metadata and the existing MetadataFetch error and broker reply conversion.
+Keep any requested topic alive through the native call. No extra wait,
+retry or shutdown path is added. The sys bindings preserve the new
+`_METADATA_LIMIT` code for replies above the runtime bound, including
+subscription refresh failures. Reassess when upstream offers equivalent
+broker discovery and reply details. Boundless regressions
+`broker_discovery_keeps_small_topics_usable` and
+`regex_refresh_reports_the_metadata_limit` use the pinned native broker fixture.

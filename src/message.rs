@@ -420,6 +420,35 @@ impl<'a> BorrowedMessage<'a> {
         self._event.clone()
     }
 
+    /// The unrelated key that invalidated a Produce response. A null topic
+    /// differs from an empty one. The actual message keeps its assigned key.
+    pub fn unexpected_produce_target(&self) -> Option<(Option<&[u8]>, i32)> {
+        let mut topic = ptr::null();
+        let mut len = 0;
+        let mut partition = 0;
+        // The event owns the counted name for this borrow. Only delivery
+        // events with a mismatched response have an unexpected target.
+        unsafe {
+            if rdsys::rd_kafka_event_unexpected_produce_target(
+                self._event.ptr(),
+                &mut topic,
+                &mut len,
+                &mut partition,
+            ) == 0
+            {
+                return None;
+            }
+            let name = if len < 0 {
+                None
+            } else if len == 0 {
+                Some(&[][..])
+            } else {
+                Some(std::slice::from_raw_parts(topic.cast(), len as usize))
+            };
+            Some((name, partition))
+        }
+    }
+
     /// Native delivery persistence status; local enqueue is not persistence.
     pub fn persistence_status(&self) -> &'static str {
         unsafe {

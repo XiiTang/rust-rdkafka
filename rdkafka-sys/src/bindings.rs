@@ -4091,6 +4091,12 @@ extern "C" {
     );
 }
 extern "C" {
+    pub fn rd_kafka_event_unexpected_produce_target(
+        event: *const rd_kafka_event_t,
+        topic: *mut *const c_char,
+        len: *mut i32,
+        partition: *mut i32,
+    ) -> c_int;
     pub fn rd_kafka_event_metadata_items(
         event: *const rd_kafka_event_t,
         maximum: *mut u64,

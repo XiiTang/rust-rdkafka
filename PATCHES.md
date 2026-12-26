@@ -738,3 +738,12 @@ Boundless Kafka runtime publishes a connection observation. The callback
 cannot unwind across C or change assignment, retry or close decisions.
 Exercise with the scripted classic leader regression. Retire with the
 native literal-only patch when upstream offers equivalent notification.
+
+## Unexpected Produce target (Boundless #3695)
+
+Borrow the unrelated topic bytes and partition from the owning delivery
+event. Boundless Delivery::from_native distinguishes this local bad reply
+from a broker refusal for the requested record. The relay tests check
+the original assignment, uncertainty and the unrelated key. No resend,
+timeout or cancellation policy lives in this getter. Retire with an
+equivalent upstream delivery report.

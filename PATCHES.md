@@ -682,3 +682,14 @@ conversion keeps only the code on these paths. The ordinary client callback
 already receives the reason. No change to waits, cancellation or retries.
 Boundless Kafka tests assert the observed counts on v0 open, full Metadata
 and regex refresh. Retire with the native limit extension.
+
+## OffsetFetch row facts (Boundless #3749)
+
+Upstream 0.40.0 exposes partition metadata only as asserted UTF-8 and
+does not expose the offset's leader epoch through the safe list element.
+Borrow the original bytes by length and wrap the existing C getter.
+Keep metadata() and the request, timeout and error paths unchanged.
+Boundless committed rows use these accessors for successful and retained
+answers. The independent OffsetFetch fixture in Kafka failure_rows checks
+embedded NUL, invalid UTF-8 and known and absent epochs. Retire when both
+accessors are available upstream.

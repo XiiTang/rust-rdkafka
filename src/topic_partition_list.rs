@@ -153,8 +153,19 @@ impl<'a> TopicPartitionListElem<'a> {
 
     /// Returns the optional metadata associated with the entry.
     pub fn metadata(&self) -> &str {
-        let bytes = unsafe { util::ptr_to_slice(self.ptr.metadata, self.ptr.metadata_size) };
-        str::from_utf8(bytes).expect("Metadata is not UTF-8")
+        str::from_utf8(self.metadata_bytes()).expect("Metadata is not UTF-8")
+    }
+
+    /// Metadata without UTF-8 conversion. Missing and empty both give an empty slice.
+    pub fn metadata_bytes(&self) -> &[u8] {
+        // The partition owns these bytes for the duration of the borrow.
+        unsafe { util::ptr_to_slice(self.ptr.metadata, self.ptr.metadata_size) }
+    }
+
+    /// The leader epoch associated with this offset, if known.
+    pub fn leader_epoch(&self) -> Option<i32> {
+        let epoch = unsafe { rdsys::rd_kafka_topic_partition_get_leader_epoch(self.ptr) };
+        (epoch >= 0).then_some(epoch)
     }
 
     /// Sets the optional metadata associated with the entry.

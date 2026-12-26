@@ -322,6 +322,8 @@ pub enum KafkaError {
     MessageProduction(RDKafkaErrorCode),
     /// Metadata fetch error.
     MetadataFetch(RDKafkaErrorCode),
+    /// Local Metadata refusal including the count reached before parsing stopped.
+    MetadataLimit(String),
     /// No message was received.
     NoMessageReceived,
     /// Unexpected null pointer
@@ -390,6 +392,7 @@ impl fmt::Debug for KafkaError {
             KafkaError::MessageProduction(err) => {
                 write!(f, "KafkaError (Message production error: {})", err)
             }
+            KafkaError::MetadataLimit(detail) => write!(f, "KafkaError ({})", detail),
             KafkaError::MetadataFetch(err) => {
                 write!(f, "KafkaError (Metadata fetch error: {})", err)
             }
@@ -445,6 +448,7 @@ impl fmt::Display for KafkaError {
             }
             KafkaError::MessageProduction(err) => write!(f, "Message production error: {}", err),
             KafkaError::MetadataFetch(err) => write!(f, "Meta data fetch error: {}", err),
+            KafkaError::MetadataLimit(detail) => write!(f, "{}", detail),
             KafkaError::NoMessageReceived => {
                 write!(f, "No message received within the given poll interval")
             }
@@ -485,6 +489,7 @@ impl Error for KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(err),
             KafkaError::MessageProduction(err) => Some(err),
             KafkaError::MetadataFetch(err) => Some(err),
+            KafkaError::MetadataLimit(_) => Some(&RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
             KafkaError::OffsetFetch(err) => Some(err),
@@ -531,6 +536,7 @@ impl KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(*err),
             KafkaError::MessageProduction(err) => Some(*err),
             KafkaError::MetadataFetch(err) => Some(*err),
+            KafkaError::MetadataLimit(_) => Some(RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
             KafkaError::OffsetFetch(err) => Some(*err),
@@ -568,6 +574,9 @@ impl KafkaError {
         }
     }
     pub(crate) fn with_native_error(self, native: &RDKafkaError) -> Self {
+        if native.code() == RDKafkaErrorCode::MetadataLimit {
+            return Self::MetadataLimit(native.string());
+        }
         match native.broker_reply() {
             Ok(Some(reply)) => Self::BrokerReply {
                 error: Box::new(self),

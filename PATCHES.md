@@ -673,3 +673,12 @@ Boundless distinguish absent, malformed and over-limit before delivering
 a record. The call borrows the same message without new waits or retries.
 The Boundless Kafka codec tests check delivery and ordered failure in a
 real fetch. Retire with an equivalent fallible upstream accessor.
+
+### Metadata count at refusal (Boundless #3139)
+
+With librdkafka 7214a3f5bc7afb8efd57f39410995e36b73f8ff8, retain our local Metadata limit
+description on synchronous errors and consumer queue errors. The upstream
+conversion keeps only the code on these paths. The ordinary client callback
+already receives the reason. No change to waits, cancellation or retries.
+Boundless Kafka tests assert the observed counts on v0 open, full Metadata
+and regex refresh. Retire with the native limit extension.

@@ -366,7 +366,44 @@ impl fmt::Debug for BorrowedMessage<'_> {
     }
 }
 
+/// Why a received record's headers could not be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderError {
+    /// Invalid or incomplete header data.
+    Malformed,
+    /// The count exceeds the native decoder's allocation guard.
+    TooMany {
+        /// Largest accepted count.
+        maximum: u64,
+        /// Count declared by this record.
+        observed: u64,
+    },
+}
+
 impl<'a> BorrowedMessage<'a> {
+    /// Borrow headers without treating a decoding failure as absence.
+    pub fn try_headers(&self) -> Result<Option<&BorrowedHeaders>, HeaderError> {
+        let mut headers = ptr::null_mut();
+        let mut maximum = 0;
+        let mut observed = 0;
+        unsafe {
+            let err = rdsys::rd_kafka_message_headers_checked(
+                self.ptr.ptr(),
+                &mut headers,
+                &mut maximum,
+                &mut observed,
+            );
+            match err.into() {
+                RDKafkaErrorCode::NoError => {
+                    Ok(Some(BorrowedHeaders::from_native_ptr(self, headers)))
+                }
+                RDKafkaErrorCode::NoEnt => Ok(None),
+                _ if observed > 0 => Err(HeaderError::TooMany { maximum, observed }),
+                _ => Err(HeaderError::Malformed),
+            }
+        }
+    }
+
     fn new(ptr: NativePtr<RDKafkaMessage>, event: Arc<NativeEvent>) -> Self {
         Self {
             #[cfg(test)]
@@ -531,17 +568,7 @@ impl Message for BorrowedMessage<'_> {
     }
 
     fn headers(&self) -> Option<&BorrowedHeaders> {
-        let mut native_headers_ptr = ptr::null_mut();
-        unsafe {
-            let err = rdsys::rd_kafka_message_headers(self.ptr.ptr(), &mut native_headers_ptr);
-            match err.into() {
-                RDKafkaErrorCode::NoError => {
-                    Some(BorrowedHeaders::from_native_ptr(self, native_headers_ptr))
-                }
-                RDKafkaErrorCode::NoEnt => None,
-                _ => None,
-            }
-        }
+        self.try_headers().ok().flatten()
     }
 }
 

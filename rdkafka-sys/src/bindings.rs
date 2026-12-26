@@ -784,6 +784,14 @@ extern "C" {
     ) -> rd_kafka_resp_err_t;
 }
 extern "C" {
+    pub fn rd_kafka_message_headers_checked(
+        rkmessage: *const rd_kafka_message_t,
+        hdrsp: *mut *mut rd_kafka_headers_t,
+        maximum: *mut u64,
+        exceeded: *mut u64,
+    ) -> rd_kafka_resp_err_t;
+}
+extern "C" {
     pub fn rd_kafka_message_detach_headers(
         rkmessage: *mut rd_kafka_message_t,
         hdrsp: *mut *mut rd_kafka_headers_t,

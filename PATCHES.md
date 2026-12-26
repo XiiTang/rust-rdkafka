@@ -663,3 +663,13 @@ subscription refresh failures. Reassess when upstream offers equivalent
 broker discovery and reply details. Boundless regressions
 `broker_discovery_keeps_small_topics_usable` and
 `regex_refresh_reports_the_metadata_limit` use the pinned native broker fixture.
+
+## Ordered record headers (Boundless #3140)
+
+With librdkafka a967e82d77790ae043685aceb2909b58a81873fb, expose the checked
+header accessor as BorrowedMessage::try_headers. Upstream 0.40.0 maps
+all parse failures to absence. Preserve that convenience API while letting
+Boundless distinguish absent, malformed and over-limit before delivering
+a record. The call borrows the same message without new waits or retries.
+The Boundless Kafka codec tests check delivery and ordered failure in a
+real fetch. Retire with an equivalent fallible upstream accessor.

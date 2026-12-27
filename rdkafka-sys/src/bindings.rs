@@ -567,6 +567,11 @@ extern "C" {
         rktpar: *const rd_kafka_topic_partition_t,
     ) -> i32;
 }
+extern "C" {
+    pub fn rd_kafka_topic_partition_list_offsets_timestamp(
+        rktpar: *const rd_kafka_topic_partition_t,
+    ) -> i64;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rd_kafka_topic_partition_list_s {

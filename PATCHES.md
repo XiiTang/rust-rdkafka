@@ -759,3 +759,13 @@ ownership, timeout, retry or error handling. The Boundless
 a_record_keeps_its_fetch_broker_and_batch_epoch regression reads an
 older batch after a leader change. Retire when upstream provides both
 safe accessors.
+
+## Boundless #3817 · ListOffsets timestamps
+
+Upstream v0.40.0 has no accessor for the ListOffsets reply timestamp on
+TopicPartitionListElem. Expose the private native value on the borrowed
+row for the Server Kafka offsetsForTimes result and its retained errors.
+Only the wire sentinel -1 means absent. Request handling and errors stay
+unchanged. kafka_partial_offsets_survive_native_error checks a copied
+partial reply, zero, an unavailable value, a missing row and OffsetFetch.
+Retire with the native patch when upstream supplies this field per row.

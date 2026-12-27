@@ -168,6 +168,13 @@ impl<'a> TopicPartitionListElem<'a> {
         (epoch >= 0).then_some(epoch)
     }
 
+    /// Timestamp in milliseconds returned by ListOffsets, if supplied.
+    pub fn list_offsets_timestamp(&self) -> Option<i64> {
+        // The borrowed partition owns the copied reply field.
+        let value = unsafe { rdsys::rd_kafka_topic_partition_list_offsets_timestamp(self.ptr) };
+        (value != -1).then_some(value)
+    }
+
     /// Sets the optional metadata associated with the entry.
     pub fn set_metadata<M>(&mut self, metadata: M)
     where

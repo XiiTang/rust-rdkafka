@@ -537,7 +537,7 @@ fn kafka_partial_offsets_survive_native_error() {
             for (part, offset, code) in [(0, 41, 0), (1, -1, 29)] {
                 i32v(out, part);
                 i16v(out, code);
-                i64v(out, 123);
+                i64v(out, if part == 0 { 0 } else { -1 });
                 i64v(out, offset);
             }
         }
@@ -597,6 +597,12 @@ fn kafka_partial_offsets_survive_native_error() {
     );
     assert_eq!(committed.partitions.elements()[2].offset(), Offset::Invalid);
     assert_eq!(offsets.partitions.elements()[2].offset(), Offset::Invalid);
+    let copied = offsets.partitions.clone();
+    let rows = copied.elements();
+    assert_eq!(rows[0].list_offsets_timestamp(), Some(0));
+    assert_eq!(rows[1].list_offsets_timestamp(), None);
+    assert_eq!(rows[2].list_offsets_timestamp(), None);
+    assert_eq!(committed.partitions.elements()[0].list_offsets_timestamp(), None);
     let mut committing = TopicPartitionList::new();
     for partition in 0..2 {
         committing

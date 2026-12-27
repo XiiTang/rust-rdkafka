@@ -4108,6 +4108,17 @@ extern "C" {
         callback: rd_kafka_runtime_sasl_cb_t,
     );
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rd_kafka_response_frame_t {
+    pub size: i32,
+    pub maximum: i32,
+    pub correlation_id: i32,
+    pub broker_id: i32,
+    pub api_key: i16,
+    pub api_version: i16,
+    pub peer: *const c_char,
+}
 extern "C" {
     pub fn rd_kafka_event_unexpected_produce_target(
         event: *const rd_kafka_event_t,
@@ -4115,6 +4126,9 @@ extern "C" {
         len: *mut i32,
         partition: *mut i32,
     ) -> c_int;
+    pub fn rd_kafka_event_response_frame(
+        event: *const rd_kafka_event_t,
+    ) -> *const rd_kafka_response_frame_t;
     pub fn rd_kafka_event_metadata_items(
         event: *const rd_kafka_event_t,
         maximum: *mut u64,

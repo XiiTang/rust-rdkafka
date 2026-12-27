@@ -305,6 +305,25 @@ impl BrokerReply {
     }
 }
 
+/// Owned facts from a rejected response header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseFrame {
+    /// Original native diagnostic.
+    pub detail: String,
+    /// Declared response size including the correlation id.
+    pub size: u32,
+    /// Configured receive.message.max.bytes.
+    pub maximum: u32,
+    /// Header correlation id, whether matched or not.
+    pub correlation_id: i32,
+    /// Connected broker address.
+    pub peer: String,
+    /// Broker id, when known.
+    pub broker_id: Option<i32>,
+    /// API key and version of a matching outstanding request.
+    pub api: Option<(i16, i16)>,
+}
+
 /// Represents all possible Kafka errors.
 ///
 /// If applicable, check the underlying [`RDKafkaErrorCode`] to get details.
@@ -353,6 +372,8 @@ pub enum KafkaError {
     MessageProduction(RDKafkaErrorCode),
     /// Metadata fetch error.
     MetadataFetch(RDKafkaErrorCode),
+    /// An oversized response rejected before reading its body.
+    ResponseFrame(Box<ResponseFrame>),
     /// Local Metadata refusal including the count reached before parsing stopped.
     MetadataLimit {
         /// Native description.
@@ -430,6 +451,7 @@ impl fmt::Debug for KafkaError {
             KafkaError::MessageProduction(err) => {
                 write!(f, "KafkaError (Message production error: {})", err)
             }
+            KafkaError::ResponseFrame(frame) => write!(f, "KafkaError ({})", frame.detail),
             KafkaError::MetadataLimit { detail, .. } => write!(f, "KafkaError ({})", detail),
             KafkaError::MetadataFetch(err) => {
                 write!(f, "KafkaError (Metadata fetch error: {})", err)
@@ -486,6 +508,7 @@ impl fmt::Display for KafkaError {
             }
             KafkaError::MessageProduction(err) => write!(f, "Message production error: {}", err),
             KafkaError::MetadataFetch(err) => write!(f, "Meta data fetch error: {}", err),
+            KafkaError::ResponseFrame(frame) => write!(f, "{}", frame.detail),
             KafkaError::MetadataLimit { detail, .. } => write!(f, "{}", detail),
             KafkaError::NoMessageReceived => {
                 write!(f, "No message received within the given poll interval")
@@ -527,6 +550,7 @@ impl Error for KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(err),
             KafkaError::MessageProduction(err) => Some(err),
             KafkaError::MetadataFetch(err) => Some(err),
+            KafkaError::ResponseFrame(_) => Some(&RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(&RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
@@ -574,6 +598,7 @@ impl KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(*err),
             KafkaError::MessageProduction(err) => Some(*err),
             KafkaError::MetadataFetch(err) => Some(*err),
+            KafkaError::ResponseFrame(_) => Some(RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
             KafkaError::Nul(_) => None,
@@ -612,6 +637,19 @@ impl KafkaError {
         }
     }
     pub(crate) unsafe fn with_error_event(self, event: *mut rdsys::rd_kafka_event_t) -> Self {
+        if let Some(frame) = rdsys::rd_kafka_event_response_frame(event).as_ref() {
+            return Self::ResponseFrame(Box::new(ResponseFrame {
+                detail: CStr::from_ptr(rdsys::rd_kafka_event_error_string(event))
+                    .to_string_lossy()
+                    .into_owned(),
+                size: frame.size as u32,
+                maximum: frame.maximum as u32,
+                correlation_id: frame.correlation_id,
+                peer: CStr::from_ptr(frame.peer).to_string_lossy().into_owned(),
+                broker_id: (frame.broker_id >= 0).then_some(frame.broker_id),
+                api: (frame.api_key >= 0).then_some((frame.api_key, frame.api_version)),
+            }));
+        }
         if self.rdkafka_error_code() == Some(RDKafkaErrorCode::MetadataLimit) {
             let mut maximum = 0;
             let observed = rdsys::rd_kafka_event_metadata_items(event, &mut maximum);

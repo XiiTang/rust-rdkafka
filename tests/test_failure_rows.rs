@@ -1201,3 +1201,44 @@ fn joined_offsets_require_txn_offset_commit_v3() {
         }
     }
 }
+
+#[test]
+fn oversized_response_owns_only_the_matching_request_header() {
+    for known in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let mut request = [0; 12];
+            stream.read_exact(&mut request).unwrap();
+            let key = i16::from_be_bytes(request[4..6].try_into().unwrap());
+            let version = i16::from_be_bytes(request[6..8].try_into().unwrap());
+            let id = i32::from_be_bytes(request[8..].try_into().unwrap()) ^ i32::from(!known);
+            stream.write_all(&i32::MAX.to_be_bytes()).unwrap();
+            stream.write_all(&id.to_be_bytes()).unwrap();
+            let mut sink = [0; 256];
+            while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+            (id, known.then_some((key, version)))
+        });
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &address)
+            .set("receive.message.max.bytes", "100000000")
+            .create()
+            .unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        let frame = loop {
+            assert!(std::time::Instant::now() < deadline);
+            if let Some(Err(rdkafka::error::KafkaError::ResponseFrame(frame))) =
+                consumer.poll(Duration::from_millis(100))
+            {
+                break frame;
+            }
+        };
+        drop(consumer);
+        assert_eq!((frame.correlation_id, frame.api), server.join().unwrap());
+        assert_eq!(frame.peer, address);
+        assert_eq!(frame.maximum, 100_000_000);
+        assert_eq!(frame.size, i32::MAX as u32);
+    }
+}

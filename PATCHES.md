@@ -777,3 +777,11 @@ The Server Kafka fatal handler can report the specific target and counts
 without parsing text or consulting a live client. The existing error,
 retry and lifetime rules stay intact. refused_topic_creation_is_a_typed_error
 reads the selected refusal after release. Retire with the C getter.
+
+## Boundless #3771 · rejected frame
+
+Copy rd_kafka_event_response_frame while the error event is alive on
+both the consumer poll and client callback paths. ResponseFrame keeps
+BadMessage as its native code. test_failure_rows checks matched and
+unknown ids after event and consumer destruction. Boundless reads the
+facts for limit_exceeded. Retire with equivalent upstream details.

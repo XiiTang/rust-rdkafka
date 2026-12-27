@@ -769,3 +769,11 @@ Only the wire sentinel -1 means absent. Request handling and errors stay
 unchanged. kafka_partial_offsets_survive_native_error checks a copied
 partial reply, zero, an unavailable value, a missing row and OffsetFetch.
 Retire with the native patch when upstream supplies this field per row.
+
+## Boundless #3770 · client population refusal
+
+Expose our native population snapshot through RDKafkaError::population.
+The Server Kafka fatal handler can report the specific target and counts
+without parsing text or consulting a live client. The existing error,
+retry and lifetime rules stay intact. refused_topic_creation_is_a_typed_error
+reads the selected refusal after release. Retire with the C getter.

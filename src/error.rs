@@ -58,12 +58,43 @@ unsafe impl KafkaDrop for rdsys::rd_kafka_error_t {
 unsafe impl Send for RDKafkaError {}
 unsafe impl Sync for RDKafkaError {}
 
+/// The demand that first exceeded a client handle population.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Population<'a> {
+    /// Places already held at admission.
+    pub held: u32,
+    /// Additional places requested.
+    pub requested: u32,
+    /// Topic or broker host.
+    pub name: &'a CStr,
+    /// Desired partition or known node ID.
+    pub id: Option<i32>,
+    /// Broker port, zero for partition admissions.
+    pub port: u16,
+    /// Whether this is a topic partition count increase.
+    pub growth: bool,
+}
+
 impl RDKafkaError {
     pub(crate) unsafe fn from_ptr(ptr: *mut rdsys::rd_kafka_error_t) -> RDKafkaError {
         let reply = BrokerReply::from_ptr(rdsys::rd_kafka_error_broker_reply(ptr))
             .map(|reply| reply.map(Arc::new))
             .map_err(Box::new);
         RDKafkaError(NativePtr::from_ptr(ptr).map(Arc::new), reply)
+    }
+
+    /// Returns the winning fatal admission, borrowed from this error.
+    pub fn population(&self) -> Option<Population<'_>> {
+        // The native error owns both the snapshot and its terminated name.
+        let value = unsafe { rdsys::rd_kafka_error_population(self.ptr()).as_ref()? };
+        Some(Population {
+            held: value.held as u32,
+            requested: value.requested as u32,
+            name: unsafe { CStr::from_ptr(value.name) },
+            id: (value.id != -1).then_some(value.id),
+            port: value.port,
+            growth: value.growth != 0,
+        })
     }
 
     /// Returns this result's decoded reply, or its retained malformed-field refusal.

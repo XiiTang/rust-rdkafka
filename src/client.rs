@@ -877,7 +877,14 @@ mod tests {
             client.fatal_error().unwrap().0,
             RDKafkaErrorCode::PartitionPopulation
         );
+        let fatal = client.fatal_error_details().unwrap();
         drop(first);
+        drop(client);
+        let demand = fatal.population().unwrap();
+        assert_eq!((demand.held, demand.requested), (1, 1));
+        assert_eq!(demand.name.to_bytes(), b"two");
+        assert_eq!(demand.id, None);
+        assert!(!demand.growth);
     }
 
     #[test]

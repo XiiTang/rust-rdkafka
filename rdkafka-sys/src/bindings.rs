@@ -521,6 +521,19 @@ pub struct rd_kafka_broker_reply_s {
     pub explanation_size: usize,
 }
 pub type rd_kafka_broker_reply_t = rd_kafka_broker_reply_s;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rd_kafka_population_t {
+    pub held: i32,
+    pub requested: i32,
+    pub id: i32,
+    pub port: u16,
+    pub growth: c_int,
+    pub name: *const c_char,
+}
+extern "C" {
+    pub fn rd_kafka_error_population(error: *const rd_kafka_error_t) -> *const rd_kafka_population_t;
+}
 extern "C" {
     pub fn rd_kafka_error_metadata_items(
         error: *const rd_kafka_error_t,

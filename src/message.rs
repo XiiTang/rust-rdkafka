@@ -420,6 +420,27 @@ impl<'a> BorrowedMessage<'a> {
         self._event.clone()
     }
 
+    /// Broker that supplied the fetched record or received the produced
+    /// message, if known. This can differ from the current leader.
+    pub fn broker_id(&self) -> Option<i32> {
+        // The borrowed message owns its native event for this call.
+        let id = unsafe { rdsys::rd_kafka_message_broker_id(self.ptr()) };
+        (id >= 0).then_some(id)
+    }
+
+    /// Leader epoch carried by a consumed record, if known.
+    pub fn leader_epoch(&self) -> Option<i32> {
+        // The native getter requires a successful consumer message.
+        // from_client rejects Fetch errors. Delivery reports use another event.
+        unsafe {
+            if rdsys::rd_kafka_event_type(self._event.ptr()) != rdsys::RD_KAFKA_EVENT_FETCH {
+                return None;
+            }
+            let epoch = rdsys::rd_kafka_message_leader_epoch(self.ptr());
+            (epoch >= 0).then_some(epoch)
+        }
+    }
+
     /// The unrelated key that invalidated a Produce response. A null topic
     /// differs from an empty one. The actual message keeps its assigned key.
     pub fn unexpected_produce_target(&self) -> Option<(Option<&[u8]>, i32)> {

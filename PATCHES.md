@@ -747,3 +747,15 @@ from a broker refusal for the requested record. The relay tests check
 the original assignment, uncertainty and the unrelated key. No resend,
 timeout or cancellation policy lives in this getter. Retire with an
 equivalent upstream delivery report.
+
+## Fetch source on borrowed messages (Boundless #3775)
+
+Boundless Kafka runtime::admit needs the broker that supplied this
+message and the epoch in its record batch. A later Metadata lookup
+cannot recover either. Wrap the existing librdkafka getters in
+BorrowedMessage. Only a successful Fetch may use the epoch getter.
+Keep zero and omit unknown IDs and epochs. No changes to polling,
+ownership, timeout, retry or error handling. The Boundless
+a_record_keeps_its_fetch_broker_and_batch_epoch regression reads an
+older batch after a leader change. Retire when upstream provides both
+safe accessors.

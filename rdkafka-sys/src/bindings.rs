@@ -580,6 +580,21 @@ extern "C" {
         rktpar: *const rd_kafka_topic_partition_t,
     ) -> i32;
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rd_kafka_list_offsets_refusal_s {
+    pub selector: i64,
+    pub broker_id: i32,
+    pub required_version: i16,
+    pub available_version: i16,
+    pub read_committed: ::std::os::raw::c_int,
+}
+pub type rd_kafka_list_offsets_refusal_t = rd_kafka_list_offsets_refusal_s;
+extern "C" {
+    pub fn rd_kafka_topic_partition_list_offsets_refusal(
+        rktpar: *const rd_kafka_topic_partition_t,
+    ) -> *const rd_kafka_list_offsets_refusal_t;
+}
 extern "C" {
     pub fn rd_kafka_topic_partition_list_offsets_timestamp(
         rktpar: *const rd_kafka_topic_partition_t,

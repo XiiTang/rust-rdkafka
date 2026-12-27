@@ -79,6 +79,21 @@ impl Offset {
     }
 }
 
+/// Why a leader's ListOffsets request could not be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListOffsetsRefusal {
+    /// Original selector for this partition.
+    pub selector: i64,
+    /// Broker selected for the request.
+    pub broker_id: i32,
+    /// Minimum for all selectors and isolation on this request.
+    pub required_version: i16,
+    /// Highest common version, if any.
+    pub available_version: Option<i16>,
+    /// Whether the request required committed isolation.
+    pub read_committed: bool,
+}
+
 /// One element of the topic partition list.
 pub struct TopicPartitionListElem<'a> {
     ptr: &'a mut RDKafkaTopicPartition,
@@ -166,6 +181,23 @@ impl<'a> TopicPartitionListElem<'a> {
     pub fn leader_epoch(&self) -> Option<i32> {
         let epoch = unsafe { rdsys::rd_kafka_topic_partition_get_leader_epoch(self.ptr) };
         (epoch >= 0).then_some(epoch)
+    }
+
+    /// Request the record with maximum timestamp in offsets_for_times_with_outcome.
+    pub fn set_max_timestamp_selector(&mut self) {
+        self.ptr.offset = rdsys::rd_kafka_OffsetSpec_t::RD_KAFKA_OFFSET_SPEC_MAX_TIMESTAMP as i64;
+    }
+
+    /// Negotiation failure for this unsent row, copied while the row is borrowed.
+    pub fn list_offsets_refusal(&self) -> Option<ListOffsetsRefusal> {
+        let refusal = unsafe { rdsys::rd_kafka_topic_partition_list_offsets_refusal(self.ptr).as_ref() }?;
+        Some(ListOffsetsRefusal {
+            selector: refusal.selector,
+            broker_id: refusal.broker_id,
+            required_version: refusal.required_version,
+            available_version: (refusal.available_version >= 0).then_some(refusal.available_version),
+            read_committed: refusal.read_committed != 0,
+        })
     }
 
     /// Timestamp in milliseconds returned by ListOffsets, if supplied.

@@ -824,3 +824,12 @@ the same record on failure. Neither changes delivery, retry, close or
 queue ownership. tests/test_failure_rows.rs checks the local maximum,
 the first excess byte and an exact fit on the same producer. Retire
 when upstream exposes the per-call comparison.
+
+## Boundless #3723, #2278 and #2427 · Runtime lookup results
+
+Carry the native runtime Metadata layout regression (0000 metadata_layout).
+Expose the named maximum timestamp selector separately from ordinary
+offsets. Boundless offsets_for_times and watermarks read the leader's
+unsent request facts from the row. No retry or timeout changes in Rust.
+Run test_failure_rows list_offsets_preserves_unsent_selectors_only_for_the_refused_call.
+Drop the additions when the stable API exposes both facts and selector.

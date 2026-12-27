@@ -1391,3 +1391,43 @@ fn producer_size_refusal_is_local_to_one_call() {
         .unwrap();
     producer.flush(WAIT).unwrap();
 }
+
+#[test]
+fn list_offsets_preserves_unsent_selectors_only_for_the_refused_call() {
+    use rdkafka::{mocking::MockCluster, types::RDKafkaApiKey};
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("t", 2, 1).unwrap();
+    cluster.apiversion(RDKafkaApiKey::ListOffsets, Some(0), Some(1)).unwrap();
+    let consumer: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", cluster.bootstrap_servers())
+        .set("group.id", "lookups")
+        .set("isolation.level", "read_uncommitted")
+        .create().unwrap();
+    let mut input = TopicPartitionList::new();
+    input.add_partition("t", 0).set_max_timestamp_selector();
+    input.add_partition_offset("t", 1, Offset::End).unwrap();
+    let outcome = consumer.client().offsets_for_times_with_outcome(input, WAIT);
+    assert_eq!(outcome.error.unwrap().rdkafka_error_code(), Some(RDKafkaErrorCode::UnsupportedFeature));
+    let copy = outcome.partitions.clone();
+    drop(outcome.partitions);
+    for p in copy.elements() {
+        let refusal = p.list_offsets_refusal().unwrap();
+        assert_eq!(refusal.selector, if p.partition() == 0 { -3 } else { -1 });
+        assert_eq!(refusal.required_version, 7);
+        assert_eq!(refusal.available_version, Some(1));
+        assert_eq!(refusal.broker_id, 1);
+        assert!(!refusal.read_committed);
+        assert_eq!(p.offset(), Offset::Invalid);
+        assert!(p.broker_reply().unwrap().is_none());
+        assert!(p.list_offsets_timestamp().is_none());
+    }
+    for mut p in copy.elements() {
+        p.set_offset(Offset::End).unwrap();
+    }
+    let next = consumer.client().offsets_for_times_with_outcome(copy, WAIT);
+    assert!(next.error.is_none(), "{:?}", next.error);
+    for p in next.partitions.elements() {
+        assert!(p.list_offsets_refusal().is_none());
+        assert_eq!(p.offset(), Offset::Offset(0));
+    }
+}

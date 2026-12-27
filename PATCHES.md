@@ -785,3 +785,12 @@ both the consumer poll and client callback paths. ResponseFrame keeps
 BadMessage as its native code. test_failure_rows checks matched and
 unknown ids after event and consumer destruction. Boundless reads the
 facts for limit_exceeded. Retire with equivalent upstream details.
+
+## Boundless #3772 · pending handoff capacity
+
+The supplied adapter snapshots its own pending count and capacity at
+refusal in PendingSocketPairs. Boundless downcasts this cause before
+generic transfer handling. The permit order, callback and releases stay
+unchanged. The transport tests cover refusal, both release paths and the
+retained count. Retire with the supplied adapter or equivalent typed
+admission errors.

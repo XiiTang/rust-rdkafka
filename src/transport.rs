@@ -76,6 +76,24 @@ struct Sockets {
     pending: usize,
 }
 
+/// The pending handoff set was full when the socket callback ran.
+/// Downcast the inner error in the supplied transport failure callback.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingSocketPairs {
+    /// Number of pairs still waiting for handoff.
+    pub held: usize,
+    /// Pending pair capacity of this adapter.
+    pub maximum: usize,
+}
+
+impl std::fmt::Display for PendingSocketPairs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("transport admission limit")
+    }
+}
+
+impl std::error::Error for PendingSocketPairs {}
+
 /// A caller-owned transport adapter. All callbacks run synchronously on native
 /// broker threads: bound their time and own/join any transport tasks they start.
 pub struct SuppliedTransport {
@@ -137,7 +155,10 @@ impl SuppliedTransport {
             .lock()
             .map_err(|_| io::Error::other("transport stopped"))?;
         if sockets.pending >= self.maximum {
-            return Err(io::Error::other("transport admission limit"));
+            return Err(io::Error::other(PendingSocketPairs {
+                held: sockets.pending,
+                maximum: self.maximum,
+            }));
         }
         let (native, peer) = pair()?;
         #[cfg(unix)]
@@ -276,6 +297,35 @@ pub(crate) unsafe fn install<C: ClientContext>(conf: *mut sys::rd_kafka_conf_t) 
         rdkafka_install_supplied_resolver(conf);
     }
 }
+/// Run two native socket callbacks before handing off the first pair.
+#[cfg(feature = "native-test-adapter")]
+pub fn pending_pair_refusal_for_test(failed: impl Fn(io::Error) + Send + Sync + 'static) {
+    struct Context(SuppliedTransport);
+    impl ClientContext for Context {
+        fn supplied_transport(&self) -> Option<&SuppliedTransport> {
+            Some(&self.0)
+        }
+    }
+    let context = Context(SuppliedTransport::new(
+        1,
+        || Ok(SocketPermits::new((), (), ())),
+        |_, _, _| unreachable!(),
+        failed,
+    ));
+    let opaque = (&context as *const Context).cast_mut().cast();
+    // The context outlives both calls. Close every returned descriptor once.
+    unsafe {
+        let first = socket::<Context>(0, 0, 0, opaque);
+        assert_ne!(first, -1);
+        let second = socket::<Context>(0, 0, 0, opaque);
+        close::<Context>(first, opaque);
+        if second != -1 {
+            close::<Context>(second, opaque);
+            panic!("pending pair admitted above capacity");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,12 +534,18 @@ mod tests {
         let second = context.open().unwrap();
         assert_eq!(budget.live.load(SeqCst), 4);
         drop(second); // Close before connect also destroys the pending peer.
+        drop(context.open().expect("early close frees the pending slot"));
         assert_eq!(budget.live.load(SeqCst), 2);
         drop(first);
         assert_eq!(budget.live.load(SeqCst), 1);
         peers.lock().unwrap().clear();
         assert_eq!(budget.live.load(SeqCst), 0);
         assert_eq!(errors.lock().unwrap().len(), 1);
+        let error = errors.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<PendingSocketPairs>(),
+            Some(&PendingSocketPairs { held: 1, maximum: 1 })
+        );
         let sockets = context.0.sockets.lock().unwrap();
         assert!(sockets.entries.is_empty());
         assert_eq!(sockets.pending, 0);

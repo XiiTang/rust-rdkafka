@@ -566,6 +566,28 @@ where
     #[allow(clippy::result_large_err)]
     pub fn send<'a, K, P>(
         &self,
+        record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
+    ) -> Result<(), (KafkaError, BaseRecord<'a, K, P, C::DeliveryOpaque>)>
+    where
+        K: ToBytes + ?Sized,
+        P: ToBytes + ?Sized,
+    {
+        self.send_with_size(record).map_err(|(error, record)| {
+            let error = match error {
+                KafkaError::ProduceLimit { .. } => {
+                    KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+                }
+                other => other,
+            };
+            (error, record)
+        })
+    }
+
+    /// Like [`BaseProducer::send`], with [`KafkaError::ProduceLimit`] when
+    /// librdkafka refuses the estimated record size before queue admission.
+    #[allow(clippy::result_large_err)]
+    pub fn send_with_size<'a, K, P>(
+        &self,
         mut record: BaseRecord<'a, K, P, C::DeliveryOpaque>,
     ) -> Result<(), (KafkaError, BaseRecord<'a, K, P, C::DeliveryOpaque>)>
     where
@@ -586,6 +608,7 @@ where
         };
         let opaque_ptr = record.delivery_opaque.into_ptr();
         self.outstanding.insert(opaque_ptr);
+        let mut size = rdsys::rd_kafka_produce_size_t::default();
         let produce_error = unsafe {
             rdsys::rd_kafka_producev(
                 self.native_ptr(),
@@ -614,12 +637,22 @@ where
                     .headers
                     .as_ref()
                     .map_or(ptr::null_mut(), OwnedHeaders::ptr),
+                RD_KAFKA_VTYPE_SIZE_REFUSAL,
+                &mut size as *mut rdsys::rd_kafka_produce_size_t,
                 RD_KAFKA_VTYPE_END,
             )
         };
         if produce_error.is_error() {
             record.delivery_opaque = unsafe { self.outstanding.take(opaque_ptr) };
-            Err((KafkaError::MessageProduction(produce_error.into()), record))
+            let error = if size.maximum != 0 {
+                KafkaError::ProduceLimit {
+                    maximum: size.maximum as u64,
+                    observed: size.observed as u64,
+                }
+            } else {
+                KafkaError::MessageProduction(produce_error.into())
+            };
+            Err((error, record))
         } else {
             // The kafka producer now owns the headers
             mem::forget(record.headers);

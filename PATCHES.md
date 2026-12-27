@@ -814,3 +814,13 @@ Boundless publishes these fields on success and resource failure.
 tests/test_failure_rows.rs describe_configs_preserves_counted_entries
 checks common prefixes, embedded NUL, empty and missing values.
 Retire when upstream provides complete strings.
+
+## Boundless #3233 · local Produce size refusal
+
+BaseProducer::send_with_size surfaces the native pre-enqueue comparison
+as ProduceLimit. Boundless uses this entry to explain local size errors.
+The existing send method keeps the upstream MessageProduction error and
+the same record on failure. Neither changes delivery, retry, close or
+queue ownership. tests/test_failure_rows.rs checks the local maximum,
+the first excess byte and an exact fit on the same producer. Retire
+when upstream exposes the per-call comparison.

@@ -370,6 +370,13 @@ pub enum KafkaError {
     MessageConsumptionFatal(RDKafkaErrorCode),
     /// Message production error.
     MessageProduction(RDKafkaErrorCode),
+    /// A local size refusal before enqueue.
+    ProduceLimit {
+        /// Configured message.max.bytes.
+        maximum: u64,
+        /// Estimated record size in bytes, including framing.
+        observed: u64,
+    },
     /// Metadata fetch error.
     MetadataFetch(RDKafkaErrorCode),
     /// An oversized response rejected before reading its body.
@@ -451,6 +458,7 @@ impl fmt::Debug for KafkaError {
             KafkaError::MessageProduction(err) => {
                 write!(f, "KafkaError (Message production error: {})", err)
             }
+            KafkaError::ProduceLimit { .. } => write!(f, "KafkaError ({})", self),
             KafkaError::ResponseFrame(frame) => write!(f, "KafkaError ({})", frame.detail),
             KafkaError::MetadataLimit { detail, .. } => write!(f, "KafkaError ({})", detail),
             KafkaError::MetadataFetch(err) => {
@@ -508,6 +516,10 @@ impl fmt::Display for KafkaError {
             }
             KafkaError::MessageProduction(err) => write!(f, "Message production error: {}", err),
             KafkaError::MetadataFetch(err) => write!(f, "Meta data fetch error: {}", err),
+            KafkaError::ProduceLimit { maximum, observed } => write!(
+                f,
+                "Local record size estimate {observed} bytes exceeds message.max.bytes {maximum}"
+            ),
             KafkaError::ResponseFrame(frame) => write!(f, "{}", frame.detail),
             KafkaError::MetadataLimit { detail, .. } => write!(f, "{}", detail),
             KafkaError::NoMessageReceived => {
@@ -550,6 +562,7 @@ impl Error for KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(err),
             KafkaError::MessageProduction(err) => Some(err),
             KafkaError::MetadataFetch(err) => Some(err),
+            KafkaError::ProduceLimit { .. } => None,
             KafkaError::ResponseFrame(_) => Some(&RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(&RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
@@ -598,6 +611,7 @@ impl KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(*err),
             KafkaError::MessageProduction(err) => Some(*err),
             KafkaError::MetadataFetch(err) => Some(*err),
+            KafkaError::ProduceLimit { .. } => Some(RDKafkaErrorCode::MessageSizeTooLarge),
             KafkaError::ResponseFrame(_) => Some(RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,

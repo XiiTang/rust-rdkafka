@@ -1354,3 +1354,40 @@ fn legacy_produce_format_is_attached_only_to_the_refused_record() {
         ]
     );
 }
+
+#[test]
+fn producer_size_refusal_is_local_to_one_call() {
+    use rdkafka::{
+        error::KafkaError,
+        mocking::MockCluster,
+        producer::{BaseProducer, BaseRecord, Producer},
+    };
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("t", 1, 1).unwrap();
+    let producer: BaseProducer = ClientConfig::new()
+        .set("bootstrap.servers", cluster.bootstrap_servers())
+        .set("message.max.bytes", "1000")
+        .create()
+        .unwrap();
+    let payload = [0u8; 965];
+    let row = BaseRecord::<(), [u8]>::to("t").payload(&payload);
+    let (error, row) = producer.send_with_size(row).unwrap_err();
+    assert_eq!(
+        error,
+        KafkaError::ProduceLimit {
+            maximum: 1000,
+            observed: 1001
+        }
+    );
+    assert!(!error.to_string().contains("Broker:"));
+    assert_eq!(
+        producer.send(row).unwrap_err().0,
+        KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+    );
+    assert_eq!(producer.in_flight_count(), 0);
+    producer
+        .send_with_size(BaseRecord::<(), [u8]>::to("t").payload(&payload[..964]))
+        .map_err(|(e, _)| e)
+        .unwrap();
+    producer.flush(WAIT).unwrap();
+}

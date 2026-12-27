@@ -660,6 +660,12 @@ extern "C" {
         cmp_opaque: *mut c_void,
     );
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct rd_kafka_produce_size_t {
+    pub maximum: usize,
+    pub observed: usize,
+}
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum rd_kafka_vtype_t {
@@ -675,6 +681,7 @@ pub enum rd_kafka_vtype_t {
     RD_KAFKA_VTYPE_HEADER = 9,
     RD_KAFKA_VTYPE_HEADERS = 10,
     RD_KAFKA_VTYPE_TIMESTAMP_EXACT = 11,
+    RD_KAFKA_VTYPE_SIZE_REFUSAL = 12,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

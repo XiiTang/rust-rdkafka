@@ -2993,6 +2993,8 @@ extern "C" {
     pub fn rd_kafka_ConfigEntry_name(entry: *const rd_kafka_ConfigEntry_t) -> *const c_char;
 }
 extern "C" {
+    pub fn rd_kafka_ConfigEntry_name_size(entry: *const rd_kafka_ConfigEntry_t) -> usize;
+    pub fn rd_kafka_ConfigEntry_value_size(entry: *const rd_kafka_ConfigEntry_t) -> usize;
     pub fn rd_kafka_ConfigEntry_value(entry: *const rd_kafka_ConfigEntry_t) -> *const c_char;
 }
 extern "C" {

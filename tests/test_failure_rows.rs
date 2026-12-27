@@ -1046,6 +1046,43 @@ async fn admin_counted_configs_and_broker_defaults() {
 }
 
 #[tokio::test]
+async fn describe_configs_preserves_counted_entries() {
+    let peer = Peer::new(|api, _, _, out| {
+        assert_eq!(api, 32);
+        i32v(out, 0);
+        i32v(out, 1);
+        i16v(out, 0);
+        i16v(out, -1);
+        out.push(2);
+        string(out, "t");
+        i32v(out, 3);
+        for (key, value) in [("a\0b", Some("east\0one")), ("a\0c", Some("")), ("a", None)] {
+            string(out, key);
+            if let Some(value) = value {
+                string(out, value);
+            } else {
+                i16v(out, -1);
+            }
+            out.extend_from_slice(&[0, 0, 0]);
+        }
+    });
+    let admin: AdminClient<DefaultClientContext> = peer.config().create().unwrap();
+    let opts = AdminOptions::new().request_timeout(Some(WAIT));
+    let rows = admin
+        .describe_configs(&[ResourceSpecifier::Topic("t")], &opts)
+        .await
+        .unwrap();
+    let entries = &rows[0].as_ref().unwrap().entries;
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.value.as_deref()))
+            .collect::<Vec<_>>(),
+        [("a\0b", Some("east\0one")), ("a\0c", Some("")), ("a", None)]
+    );
+}
+
+#[tokio::test]
 async fn admin_default_requires_an_empty_reply_name() {
     use rdkafka::admin::OwnedResourceSpecifier;
     for (name, code) in [(None, 0), (Some("\0other"), 0), (Some(""), 31)] {

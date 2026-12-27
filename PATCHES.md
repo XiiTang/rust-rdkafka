@@ -804,3 +804,13 @@ record from other local UnsupportedFeature errors without inventing a
 broker response. tests/test_failure_rows.rs checks a record with headers
 and epoch zero between two encodable records on magic zero.
 Retire this binding when upstream exposes equivalent delivery facts.
+
+## Boundless #2226 · DescribeConfigs names and values
+
+Upstream 0.40.0 reads both as terminated strings, losing all bytes
+after a NUL. Use the native counted accessors while the event owns
+the entries, preserving the existing UTF-8 replacement and null policy.
+Boundless publishes these fields on success and resource failure.
+tests/test_failure_rows.rs describe_configs_preserves_counted_entries
+checks common prefixes, embedded NUL, empty and missing values.
+Retire when upstream provides complete strings.

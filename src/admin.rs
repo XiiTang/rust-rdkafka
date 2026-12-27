@@ -1382,14 +1382,22 @@ impl Future for DescribeConfigsFuture {
             let entries = unsafe { rdsys::rd_kafka_ConfigResource_configs(resource, &mut n) };
             for j in 0..n {
                 let entry = unsafe { *entries.add(j) };
-                let name = unsafe { cstr_to_owned(rdsys::rd_kafka_ConfigEntry_name(entry)) };
-                let value = unsafe {
+                // The result event owns both counted strings. Copy them before
+                // dropping it, retaining the existing UTF-8 replacement policy.
+                let (name, value) = unsafe {
+                    let name = std::slice::from_raw_parts(
+                        rdsys::rd_kafka_ConfigEntry_name(entry).cast::<u8>(),
+                        rdsys::rd_kafka_ConfigEntry_name_size(entry),
+                    );
                     let value = rdsys::rd_kafka_ConfigEntry_value(entry);
-                    if value.is_null() {
-                        None
-                    } else {
-                        Some(cstr_to_owned(value))
-                    }
+                    let value = (!value.is_null()).then(|| {
+                        let bytes = std::slice::from_raw_parts(
+                            value.cast::<u8>(),
+                            rdsys::rd_kafka_ConfigEntry_value_size(entry),
+                        );
+                        String::from_utf8_lossy(bytes).into_owned()
+                    });
+                    (String::from_utf8_lossy(name).into_owned(), value)
                 };
                 entries_out.push(ConfigEntry {
                     name,

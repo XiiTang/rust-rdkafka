@@ -1242,3 +1242,78 @@ fn oversized_response_owns_only_the_matching_request_header() {
         assert_eq!(frame.size, i32::MAX as u32);
     }
 }
+
+#[test]
+fn legacy_produce_format_is_attached_only_to_the_refused_record() {
+    use rdkafka::{
+        message::{Header, OwnedHeaders, ProduceFormat},
+        mocking::MockCluster,
+        producer::{BaseProducer, BaseRecord, DeliveryResult, Producer, ProducerContext},
+        types::RDKafkaApiKey,
+        ClientContext,
+    };
+    type Row = (usize, Option<RDKafkaErrorCode>, Option<ProduceFormat>);
+    struct Reports(Mutex<Vec<Row>>);
+    impl ClientContext for Reports {}
+    impl ProducerContext for Reports {
+        type DeliveryOpaque = usize;
+
+        fn delivery(&self, result: &DeliveryResult<'_>, id: usize) {
+            let (code, msg) = match result {
+                Ok(msg) => (None, msg),
+                Err((err, msg)) => (err.rdkafka_error_code(), msg),
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .push((id, code, msg.refused_produce_format()));
+        }
+    }
+    let cluster = MockCluster::new(1).unwrap();
+    cluster.create_topic("t", 1, 1).unwrap();
+    for api in [RDKafkaApiKey::Produce, RDKafkaApiKey::Fetch] {
+        cluster.apiversion(api, Some(0), Some(1)).unwrap();
+    }
+    let producer: BaseProducer<Reports> = ClientConfig::new()
+        .set("bootstrap.servers", cluster.bootstrap_servers())
+        .create_with_context(Reports(Mutex::default()))
+        .unwrap();
+    for id in 1..=3 {
+        let mut row = BaseRecord::<(), str, usize>::with_opaque_to("t", id)
+            .partition(0)
+            .payload("v");
+        let mut headers = OwnedHeaders::new();
+        if id == 2 {
+            headers = headers.insert(Header {
+                key: "h",
+                value: None::<&str>,
+            });
+            row = row.timestamp(0);
+        }
+        producer
+            .send(row.headers(headers))
+            .map_err(|(e, _)| e)
+            .unwrap();
+    }
+    producer.flush(WAIT).unwrap();
+    let mut rows = producer.context().0.lock().unwrap();
+    rows.sort_by_key(|row| row.0);
+    assert_eq!(
+        *rows,
+        vec![
+            (1, None, None),
+            (
+                2,
+                Some(RDKafkaErrorCode::UnsupportedFeature),
+                Some(ProduceFormat {
+                    broker_id: Some(1),
+                    api_version: 1,
+                    magic: 0,
+                    missing_headers: true,
+                    missing_timestamp: true,
+                })
+            ),
+            (3, None, None),
+        ]
+    );
+}

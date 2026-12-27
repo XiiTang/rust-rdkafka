@@ -320,6 +320,21 @@ impl Headers for BorrowedHeaders {
     }
 }
 
+/// Why the selected Produce format could not encode a record or retry batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProduceFormat {
+    /// The selected leader, if known.
+    pub broker_id: Option<i32>,
+    /// Negotiated Produce API version.
+    pub api_version: i16,
+    /// Selected record format.
+    pub magic: i8,
+    /// At least one record required headers.
+    pub missing_headers: bool,
+    /// At least one record required an explicit timestamp on magic zero.
+    pub missing_timestamp: bool,
+}
+
 /// A zero-copy Kafka message.
 ///
 /// Provides a read-only access to headers owned by a Kafka consumer or producer
@@ -439,6 +454,19 @@ impl<'a> BorrowedMessage<'a> {
             let epoch = rdsys::rd_kafka_message_leader_epoch(self.ptr());
             (epoch >= 0).then_some(epoch)
         }
+    }
+
+    /// The local format refusal, if any. A reconstructed retry batch shares it.
+    pub fn refused_produce_format(&self) -> Option<ProduceFormat> {
+        // The borrowed event owns this fixed-size summary. Copy before release.
+        let f = unsafe { rdsys::rd_kafka_event_produce_format(self._event.ptr()).as_ref()? };
+        Some(ProduceFormat {
+            broker_id: (f.broker_id >= 0).then_some(f.broker_id),
+            api_version: f.api_version,
+            magic: f.magic,
+            missing_headers: f.missing_headers != 0,
+            missing_timestamp: f.missing_timestamp != 0,
+        })
     }
 
     /// The unrelated key that invalidated a Produce response. A null topic

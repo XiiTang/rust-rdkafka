@@ -794,3 +794,13 @@ generic transfer handling. The permit order, callback and releases stay
 unchanged. The transport tests cover refusal, both release paths and the
 retained count. Retire with the supplied adapter or equivalent typed
 admission errors.
+
+## Boundless #2424 · Produce format refusals
+
+Pin the librdkafka #2424 repair. BorrowedMessage::refused_produce_format
+copies the leader, negotiated Produce version, magic and missing fields
+from the delivery event while it lives. This distinguishes an unsupported
+record from other local UnsupportedFeature errors without inventing a
+broker response. tests/test_failure_rows.rs checks a record with headers
+and epoch zero between two encodable records on magic zero.
+Retire this binding when upstream exposes equivalent delivery facts.

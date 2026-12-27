@@ -4119,6 +4119,20 @@ pub struct rd_kafka_response_frame_t {
     pub api_version: i16,
     pub peer: *const c_char,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct rd_kafka_produce_format_t {
+    pub broker_id: i32,
+    pub api_version: i16,
+    pub magic: i8,
+    pub missing_headers: i8,
+    pub missing_timestamp: i8,
+}
+extern "C" {
+    pub fn rd_kafka_event_produce_format(
+        event: *const rd_kafka_event_t,
+    ) -> *const rd_kafka_produce_format_t;
+}
 extern "C" {
     pub fn rd_kafka_event_unexpected_produce_target(
         event: *const rd_kafka_event_t,

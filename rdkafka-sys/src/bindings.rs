@@ -681,6 +681,9 @@ pub struct rd_kafka_produce_size_t {
     pub maximum: usize,
     pub observed: usize,
 }
+extern "C" {
+    pub fn rd_kafka_produce_message_max_bytes(body: usize, max_headers: usize) -> usize;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default)]
 pub struct rd_kafka_produce_queue_t {

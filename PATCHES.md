@@ -844,3 +844,13 @@ snapshot with enqueue_rejected. Run test_failure_rows
 producer_queue_refusal_preserves_the_original_record_and_snapshot.
 Retire when upstream charges runtime keys and headers and exposes these
 same admission facts.
+
+## Boundless #3233 · producer record framing
+
+The runtime selects message.max.bytes from the raw body budget. Keep the
+native estimator and its two worst-case header lengths together in
+rd_kafka_produce_message_max_bytes. Check the Rust binding in
+producer_limit_includes_record_and_header_lengths and the configuration
+bounds in ut_local_produce_size. This is integration policy on 2.16.0.
+Retire when the public API exposes equivalent sizing or the runtime no
+longer needs a separate raw budget.

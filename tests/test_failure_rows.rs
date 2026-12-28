@@ -1467,3 +1467,10 @@ fn producer_queue_refusal_preserves_the_original_record_and_snapshot() {
     producer.purge(PurgeConfig::default().queue().inflight());
     producer.flush(WAIT).unwrap();
 }
+
+#[test]
+fn producer_limit_includes_record_and_header_lengths() {
+    use rdkafka::producer::message_max_bytes;
+    assert_eq!(message_max_bytes(65_536, 128), 66_852);
+    assert_eq!(message_max_bytes(usize::MAX, 128), 1_000_000_000);
+}

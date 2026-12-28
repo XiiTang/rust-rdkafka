@@ -175,6 +175,13 @@ pub use self::base_producer::{BaseProducer, BaseRecord, DeliveryResult, Threaded
 #[doc(inline)]
 pub use self::future_producer::{DeliveryFuture, FutureProducer, FutureRecord};
 
+/// Native message.max.bytes for a raw record allowance including key and
+/// header data. Includes framing up to the library's configuration ceiling.
+pub fn message_max_bytes(body: usize, max_headers: usize) -> usize {
+    // The native estimator is pure and saturates both inputs.
+    unsafe { rdkafka_sys::rd_kafka_produce_message_max_bytes(body, max_headers) }
+}
+
 //
 // ********** PRODUCER CONTEXT **********
 //

@@ -574,6 +574,9 @@ where
     {
         self.send_with_size(record).map_err(|(error, record)| {
             let error = match error {
+                KafkaError::ProduceQueueFull { .. } => {
+                    KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull)
+                }
                 KafkaError::ProduceLimit { .. } => {
                     KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
                 }
@@ -585,6 +588,7 @@ where
 
     /// Like [`BaseProducer::send`], with [`KafkaError::ProduceLimit`] when
     /// librdkafka refuses the estimated record size before queue admission.
+    /// A queue refusal returns the snapshot in [`KafkaError::ProduceQueueFull`].
     #[allow(clippy::result_large_err)]
     pub fn send_with_size<'a, K, P>(
         &self,
@@ -609,6 +613,7 @@ where
         let opaque_ptr = record.delivery_opaque.into_ptr();
         self.outstanding.insert(opaque_ptr);
         let mut size = rdsys::rd_kafka_produce_size_t::default();
+        let mut queue = rdsys::rd_kafka_produce_queue_t::default();
         let produce_error = unsafe {
             rdsys::rd_kafka_producev(
                 self.native_ptr(),
@@ -639,6 +644,8 @@ where
                     .map_or(ptr::null_mut(), OwnedHeaders::ptr),
                 RD_KAFKA_VTYPE_SIZE_REFUSAL,
                 &mut size as *mut rdsys::rd_kafka_produce_size_t,
+                RD_KAFKA_VTYPE_QUEUE_REFUSAL,
+                &mut queue as *mut rdsys::rd_kafka_produce_queue_t,
                 RD_KAFKA_VTYPE_END,
             )
         };
@@ -648,6 +655,14 @@ where
                 KafkaError::ProduceLimit {
                     maximum: size.maximum as u64,
                     observed: size.observed as u64,
+                }
+            } else if queue.maximum_bytes != 0 {
+                KafkaError::ProduceQueueFull {
+                    maximum_bytes: queue.maximum_bytes as u64,
+                    held_bytes: queue.held_bytes as u64,
+                    requested_bytes: queue.requested_bytes as u64,
+                    maximum_messages: queue.maximum_messages,
+                    held_messages: queue.held_messages,
                 }
             } else {
                 KafkaError::MessageProduction(produce_error.into())

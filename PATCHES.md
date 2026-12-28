@@ -833,3 +833,14 @@ offsets. Boundless offsets_for_times and watermarks read the leader's
 unsent request facts from the row. No retry or timeout changes in Rust.
 Run test_failure_rows list_offsets_preserves_unsent_selectors_only_for_the_refused_call.
 Drop the additions when the stable API exposes both facts and selector.
+
+## Boundless #3233 · Producer queue admission
+
+Carry librdkafka's original runtime queue debit and expose the refused
+admission's byte and message counts through BaseProducer::send_with_size.
+Ordinary send and its queue retry callers keep MessageProduction(QueueFull).
+No timeout, ownership or retry change in Rust. Boundless retains the
+snapshot with enqueue_rejected. Run test_failure_rows
+producer_queue_refusal_preserves_the_original_record_and_snapshot.
+Retire when upstream charges runtime keys and headers and exposes these
+same admission facts.

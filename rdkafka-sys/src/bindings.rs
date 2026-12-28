@@ -681,6 +681,15 @@ pub struct rd_kafka_produce_size_t {
     pub maximum: usize,
     pub observed: usize,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct rd_kafka_produce_queue_t {
+    pub maximum_bytes: usize,
+    pub held_bytes: usize,
+    pub requested_bytes: usize,
+    pub maximum_messages: u32,
+    pub held_messages: u32,
+}
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum rd_kafka_vtype_t {
@@ -697,6 +706,7 @@ pub enum rd_kafka_vtype_t {
     RD_KAFKA_VTYPE_HEADERS = 10,
     RD_KAFKA_VTYPE_TIMESTAMP_EXACT = 11,
     RD_KAFKA_VTYPE_SIZE_REFUSAL = 12,
+    RD_KAFKA_VTYPE_QUEUE_REFUSAL = 13,
 }
 #[repr(C)]
 #[derive(Copy, Clone)]

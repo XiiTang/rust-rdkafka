@@ -1431,3 +1431,39 @@ fn list_offsets_preserves_unsent_selectors_only_for_the_refused_call() {
         assert_eq!(p.offset(), Offset::Offset(0));
     }
 }
+
+#[test]
+fn producer_queue_refusal_preserves_the_original_record_and_snapshot() {
+    use rdkafka::{
+        error::KafkaError,
+        producer::{BaseProducer, BaseRecord, Producer, PurgeConfig},
+    };
+    let producer: BaseProducer = ClientConfig::new()
+        .set("queue.buffering.max.kbytes", "1")
+        .set("queue.buffering.max.messages", "1")
+        .set("message.timeout.ms", "0")
+        .create()
+        .unwrap();
+    let record = || BaseRecord::<(), [u8]>::to("t").payload(b"abc");
+    producer.send(record()).map_err(|(e, _)| e).unwrap();
+    let (error, original) = producer.send_with_size(record()).unwrap_err();
+    assert_eq!(
+        error,
+        KafkaError::ProduceQueueFull {
+            maximum_bytes: 1024,
+            held_bytes: 3,
+            requested_bytes: 3,
+            maximum_messages: 1,
+            held_messages: 1,
+        }
+    );
+    assert_eq!(
+        producer.send(original).unwrap_err().0,
+        KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull)
+    );
+    producer.purge(PurgeConfig::default().queue().inflight());
+    producer.flush(WAIT).unwrap();
+    producer.send_with_size(record()).map_err(|(e, _)| e).unwrap();
+    producer.purge(PurgeConfig::default().queue().inflight());
+    producer.flush(WAIT).unwrap();
+}

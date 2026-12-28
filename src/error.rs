@@ -370,6 +370,19 @@ pub enum KafkaError {
     MessageConsumptionFatal(RDKafkaErrorCode),
     /// Message production error.
     MessageProduction(RDKafkaErrorCode),
+    /// Producer queue occupancy at the failed admission.
+    ProduceQueueFull {
+        /// Byte budget.
+        maximum_bytes: u64,
+        /// Bytes already held.
+        held_bytes: u64,
+        /// Additional bytes requested.
+        requested_bytes: u64,
+        /// Count budget, zero if unlimited.
+        maximum_messages: u32,
+        /// Messages already held.
+        held_messages: u32,
+    },
     /// A local size refusal before enqueue.
     ProduceLimit {
         /// Configured message.max.bytes.
@@ -458,7 +471,9 @@ impl fmt::Debug for KafkaError {
             KafkaError::MessageProduction(err) => {
                 write!(f, "KafkaError (Message production error: {})", err)
             }
-            KafkaError::ProduceLimit { .. } => write!(f, "KafkaError ({})", self),
+            KafkaError::ProduceLimit { .. } | KafkaError::ProduceQueueFull { .. } => {
+                write!(f, "KafkaError ({})", self)
+            }
             KafkaError::ResponseFrame(frame) => write!(f, "KafkaError ({})", frame.detail),
             KafkaError::MetadataLimit { detail, .. } => write!(f, "KafkaError ({})", detail),
             KafkaError::MetadataFetch(err) => {
@@ -516,6 +531,7 @@ impl fmt::Display for KafkaError {
             }
             KafkaError::MessageProduction(err) => write!(f, "Message production error: {}", err),
             KafkaError::MetadataFetch(err) => write!(f, "Meta data fetch error: {}", err),
+            KafkaError::ProduceQueueFull { .. } => write!(f, "Local producer queue full"),
             KafkaError::ProduceLimit { maximum, observed } => write!(
                 f,
                 "Local record size estimate {observed} bytes exceeds message.max.bytes {maximum}"
@@ -562,7 +578,7 @@ impl Error for KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(err),
             KafkaError::MessageProduction(err) => Some(err),
             KafkaError::MetadataFetch(err) => Some(err),
-            KafkaError::ProduceLimit { .. } => None,
+            KafkaError::ProduceLimit { .. } | KafkaError::ProduceQueueFull { .. } => None,
             KafkaError::ResponseFrame(_) => Some(&RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(&RDKafkaErrorCode::MetadataLimit),
             KafkaError::NoMessageReceived => None,
@@ -611,6 +627,7 @@ impl KafkaError {
             KafkaError::MessageConsumptionFatal(err) => Some(*err),
             KafkaError::MessageProduction(err) => Some(*err),
             KafkaError::MetadataFetch(err) => Some(*err),
+            KafkaError::ProduceQueueFull { .. } => Some(RDKafkaErrorCode::QueueFull),
             KafkaError::ProduceLimit { .. } => Some(RDKafkaErrorCode::MessageSizeTooLarge),
             KafkaError::ResponseFrame(_) => Some(RDKafkaErrorCode::BadMessage),
             KafkaError::MetadataLimit { .. } => Some(RDKafkaErrorCode::MetadataLimit),
